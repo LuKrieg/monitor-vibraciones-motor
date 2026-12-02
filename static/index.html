@@ -1,0 +1,1042 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Monitor de Vibraciones — Motor AC (ESP32 + MPU6050)</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <style>
+    :root {
+      --bg: #0b1120;
+      --panel: #111827;
+      --panel-2: #1e293b;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+      --info: #38bdf8;
+      --axis-x: #38bdf8;
+      --axis-y: #a78bfa;
+      --axis-z: #34d399;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+
+    .container {
+      max-width: 1420px;
+      margin: 0 auto;
+      padding: 18px 20px 40px;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 16px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .logo-icon {
+      width: 38px;
+      height: 38px;
+      flex-shrink: 0;
+    }
+    header h1 {
+      margin: 0;
+      font-size: 1.32rem;
+      letter-spacing: 0.2px;
+    }
+    header .subtitle {
+      color: var(--muted);
+      font-size: 0.84rem;
+    }
+
+    .badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+    }
+    .badge .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--muted);
+    }
+    .badge.ok { border-color: rgba(34,197,94,0.5); color: #86efac; }
+    .badge.ok .dot { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+    .badge.warn { border-color: rgba(245,158,11,0.5); color: #fcd34d; }
+    .badge.warn .dot { background: var(--warn); box-shadow: 0 0 8px var(--warn); }
+    .badge.danger { border-color: rgba(239,68,68,0.65); color: #fca5a5; animation: pulse 1.1s infinite; }
+    .badge.danger .dot { background: var(--danger); box-shadow: 0 0 10px var(--danger); }
+    .badge.info { border-color: rgba(56,189,248,0.5); color: #7dd3fc; }
+    .badge.info .dot { background: var(--info); }
+
+    @keyframes pulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(239,68,68,0.35); }
+      50% { box-shadow: 0 0 0 6px rgba(239,68,68,0); }
+    }
+
+    #alertsArea {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    .alert-box {
+      padding: 12px 16px;
+      border-radius: 10px;
+      border-left: 5px solid;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .alert-box.danger {
+      background: rgba(239,68,68,0.14);
+      border-color: var(--danger);
+      color: #fecaca;
+    }
+    .alert-box.warning {
+      background: rgba(245,158,11,0.14);
+      border-color: var(--warn);
+      color: #fde68a;
+    }
+    .alert-box strong { font-size: 0.96rem; }
+    .alert-box span { font-size: 0.85rem; opacity: 0.92; }
+
+    .grid-controls {
+      display: grid;
+      grid-template-columns: 1fr 1.45fr 1fr;
+      gap: 14px;
+      margin-bottom: 16px;
+    }
+    @media (max-width: 1120px) {
+      .grid-controls { grid-template-columns: 1fr; }
+    }
+    .grid-charts {
+      display: grid;
+      grid-template-columns: 1.55fr 1fr;
+      gap: 14px;
+      margin-bottom: 16px;
+    }
+    @media (max-width: 1020px) {
+      .grid-charts { grid-template-columns: 1fr; }
+    }
+    .grid-bottom {
+      display: grid;
+      grid-template-columns: 1.5fr 1fr;
+      gap: 14px;
+    }
+    @media (max-width: 1020px) {
+      .grid-bottom { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .card h2 {
+      margin: 0 0 10px;
+      font-size: 0.95rem;
+      font-weight: 600;
+      color: #cbd5e1;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+    .row:last-child { margin-bottom: 0; }
+
+    label {
+      font-size: 0.79rem;
+      color: var(--muted);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    input[type="text"], input[type="number"], input[type="time"], select {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 7px 10px;
+      font-size: 0.85rem;
+      outline: none;
+    }
+    input:focus, select:focus {
+      border-color: var(--info);
+    }
+    input:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    button {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 8px 12px;
+      font-size: 0.83rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s, transform 0.08s;
+    }
+    button:hover { background: #293548; border-color: #475569; }
+    button:active { transform: translateY(1px); }
+    button.primary { background: #0284c7; border-color: #0ea5e9; }
+    button.primary:hover { background: #0369a1; }
+    button.success { background: #15803d; border-color: #22c55e; }
+    button.success:hover { background: #166534; }
+    button.danger { background: #b91c1c; border-color: #ef4444; }
+    button.danger:hover { background: #991b1b; }
+    button.warn { background: #b45309; border-color: #f59e0b; }
+    button.warn:hover { background: #92400e; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    .range-box {
+      background: #0d1526;
+      border: 1px solid #243247;
+      border-radius: 8px;
+      padding: 9px 11px;
+      margin-bottom: 8px;
+    }
+    .range-info {
+      font-size: 0.76rem;
+      color: var(--info);
+      font-family: monospace;
+    }
+
+    .kpi-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    .kpi {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 13px;
+    }
+    .kpi .label { font-size: 0.74rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
+    .kpi .value { font-size: 1.25rem; font-weight: 700; margin-top: 2px; }
+
+    .canvas-wrap {
+      position: relative;
+      width: 100%;
+      height: 270px;
+      background: #090e1a;
+      border-radius: 8px;
+      border: 1px solid #1e293b;
+      overflow: hidden;
+    }
+    canvas { width: 100%; height: 100%; display: block; }
+
+    .legend {
+      display: flex;
+      gap: 12px;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+    .legend span { display: inline-flex; align-items: center; gap: 5px; }
+    .legend i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.82rem;
+    }
+    th, td {
+      padding: 8px 9px;
+      border-bottom: 1px solid #1e293b;
+      text-align: right;
+      white-space: nowrap;
+    }
+    th:first-child, td:first-child { text-align: left; font-weight: 700; }
+    th { color: var(--muted); font-weight: 600; font-size: 0.76rem; }
+    .table-scroll { overflow-x: auto; }
+
+    .session-list, .event-log {
+      max-height: 220px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 0.81rem;
+    }
+    .session-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      background: var(--panel-2);
+      padding: 7px 10px;
+      border-radius: 7px;
+      border: 1px solid #273549;
+    }
+    .session-item a {
+      color: var(--info);
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 0.8rem;
+    }
+    .session-item a:hover { text-decoration: underline; }
+    .event-line {
+      padding: 5px 8px;
+      border-radius: 6px;
+      background: #0d1526;
+      border-left: 3px solid var(--border);
+    }
+    .event-line.ok { border-left-color: var(--ok); }
+    .event-line.error { border-left-color: var(--danger); color: #fecaca; }
+    .event-line .t { color: var(--muted); margin-right: 6px; font-family: monospace; }
+
+    .sim-bar {
+      display: none;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px dashed var(--border);
+    }
+    .sim-bar.visible { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
+    .toast {
+      position: fixed;
+      right: 18px;
+      bottom: 18px;
+      background: #0f172a;
+      border: 1px solid var(--info);
+      color: var(--text);
+      padding: 10px 15px;
+      border-radius: 9px;
+      font-size: 0.85rem;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s;
+      z-index: 50;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="title-wrap">
+        <img class="logo-icon" src="/favicon.svg" alt="Icono Monitor de Vibraciones" />
+        <div>
+          <h1>Monitor de Vibraciones y Aceleración — Motor AC</h1>
+          <div class="subtitle">ESP32 + MPU6050 · Compensación automática de gravedad · Análisis FFT y exportación CSV por rango</div>
+        </div>
+      </div>
+      <div class="badges">
+        <div id="badgeConn" class="badge"><span class="dot"></span><span>Desconectado</span></div>
+        <div id="badgeMpu" class="badge"><span class="dot"></span><span>MPU6050: --</span></div>
+        <div id="badgeMotor" class="badge"><span class="dot"></span><span>Motor: --</span></div>
+        <div id="badgePeak" class="badge"><span class="dot"></span><span>Picos: --</span></div>
+      </div>
+    </header>
+
+    <div id="alertsArea"></div>
+
+    <!-- Panel de Controles -->
+    <div class="grid-controls">
+      <!-- 1. Conexion -->
+      <div class="card">
+        <h2>1. Conexión con ESP32</h2>
+        <div class="row">
+          <select id="portSelect" style="flex: 1; min-width: 130px;">
+            <option value="">Buscando puertos COM...</option>
+          </select>
+          <button onclick="refreshPorts()" title="Actualizar puertos">↻</button>
+          <button id="btnConnect" class="primary" onclick="connectReal()">Conectar</button>
+          <button id="btnDisconnect" onclick="disconnect()" disabled>Desconectar</button>
+        </div>
+        <div class="row">
+          <button class="warn" onclick="connectSim()" style="width: 100%;">
+            Probar en Modo Simulación (Sin ESP32 conectado)
+          </button>
+        </div>
+        <div class="row" style="margin-top:6px;">
+          <span style="font-size:0.77rem; color:#86efac;">● Gravedad compensada automáticamente en el ESP32</span>
+        </div>
+        <div id="simBar" class="sim-bar">
+          <span style="font-size:0.78rem; color:var(--muted);">Probar estados:</span>
+          <button onclick="setSim('normal')">Normal 60Hz</button>
+          <button onclick="setSim('alerta')">Picos Alerta</button>
+          <button class="danger" onclick="setSim('peligro')">Picos Peligro</button>
+          <button onclick="setSim('apagado')">Motor Apagado</button>
+          <button class="danger" onclick="setSim('mpu_error')">MPU desconectado</button>
+        </div>
+      </div>
+
+      <!-- 2. Captura, Rango Horario y Exportacion CSV -->
+      <div class="card">
+        <h2>
+          2. Captura y Descarga de Sesión CSV
+          <span id="capturedRangeLabel" class="range-info">Sin datos</span>
+        </h2>
+        <div class="row">
+          <button id="btnStart" class="success" onclick="sendAction('/api/start')" disabled>▶ Iniciar Captura</button>
+          <button id="btnStop" class="danger" onclick="sendAction('/api/stop')" disabled>⏹ Detener Captura</button>
+          <button onclick="sendAction('/api/clear')" style="margin-left:auto;">Limpiar</button>
+        </div>
+
+        <div class="row">
+          <label style="flex: 1; min-width: 165px;">
+            Nombre de la sesión (único por fecha/hora)
+            <input id="sessionName" type="text" value="motor_ac_prueba" placeholder="ej. motor_carga_media" />
+          </label>
+          <label style="flex: 1.15; min-width: 210px;">
+            ¿Qué archivos guardar en esta descarga?
+            <select id="exportMode">
+              <option value="resumen">Solo resumen de la sesión (CSV métricas)</option>
+              <option value="completo">Solo sesión completa (datos del rango)</option>
+              <option value="ambos">Ambos archivos (Resumen + Sesión completa)</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="range-box">
+          <div class="row" style="justify-content: space-between; margin-bottom: 6px;">
+            <label style="flex-direction: row; align-items: center; gap: 6px; cursor: pointer; color: var(--text);">
+              <input id="chkUseRange" type="checkbox" onchange="toggleRangeInputs()" />
+              Seleccionar rango horario específico (ej. de 15:30:00 a 15:45:00)
+            </label>
+            <button type="button" onclick="fillCurrentRange()" style="padding: 4px 8px; font-size: 0.74rem;">
+              Usar rango actual
+            </button>
+          </div>
+          <div class="row">
+            <label style="flex: 1;">
+              Hora inicio
+              <input id="rangeStart" type="time" step="1" disabled />
+            </label>
+            <label style="flex: 1;">
+              Hora fin
+              <input id="rangeEnd" type="time" step="1" disabled />
+            </label>
+            <div style="align-self: flex-end;">
+              <button id="btnSaveCsv" class="primary" onclick="saveCsv()" disabled>💾 Guardar / Descargar CSV</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3. Umbrales -->
+      <div class="card">
+        <h2>3. Umbrales de Seguridad (m/s²)</h2>
+        <div class="row">
+          <label style="flex: 1;">
+            Reposo (Motor OFF)
+            <input id="thReposo" type="number" step="0.05" value="0.35" />
+          </label>
+          <label style="flex: 1;">
+            Alerta (Amarillo)
+            <input id="thAlerta" type="number" step="0.5" value="5.0" />
+          </label>
+          <label style="flex: 1;">
+            Peligro (Rojo)
+            <input id="thPeligro" type="number" step="0.5" value="12.0" />
+          </label>
+        </div>
+        <div class="row" style="justify-content: space-between; margin-top: 6px;">
+          <span style="font-size: 0.77rem; color: var(--muted);">Se sincronizan también con el LED RGB del ESP32.</span>
+          <button class="primary" onclick="applyThresholds()">Aplicar</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- KPIs -->
+    <div class="kpi-strip">
+      <div class="kpi">
+        <div class="label">Pico Máx. Reciente</div>
+        <div id="kpiMaxPeak" class="value">0.00 m/s²</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Frec. Dominante (X/Y/Z)</div>
+        <div id="kpiDomFreq" class="value">0.0 Hz</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Duración Sesión</div>
+        <div id="kpiDuration" class="value">0.0 s</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Muestras Capturadas</div>
+        <div id="kpiSamples" class="value">0</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Tasa de Muestreo</div>
+        <div id="kpiFs" class="value">0 Hz</div>
+      </div>
+    </div>
+
+    <!-- Graficas en vivo -->
+    <div class="grid-charts">
+      <div class="card">
+        <h2>
+          Aceleración en Vivo sin Gravedad (m/s²)
+          <div class="legend">
+            <span><i style="background: var(--axis-x);"></i>Eje X</span>
+            <span><i style="background: var(--axis-y);"></i>Eje Y</span>
+            <span><i style="background: var(--axis-z);"></i>Eje Z</span>
+          </div>
+        </h2>
+        <div class="canvas-wrap"><canvas id="waveCanvas"></canvas></div>
+      </div>
+
+      <div class="card">
+        <h2>
+          Espectro de Frecuencia FFT (Hz)
+          <span style="font-size:0.76rem; color:var(--muted);">Armónicos dominantes del motor</span>
+        </h2>
+        <div class="canvas-wrap"><canvas id="fftCanvas"></canvas></div>
+      </div>
+    </div>
+
+    <!-- Tabla de metricas CSV -->
+    <div class="card" style="margin-bottom: 16px;">
+      <h2>
+        Vista Previa de Métricas de la Sesión (Formato Exacto del CSV Resumen)
+        <span id="lastSavedLabel" style="font-size:0.78rem; color:var(--ok);"></span>
+      </h2>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Eje</th>
+              <th>Tiempo_Reposo_s</th>
+              <th>Porcentaje_Reposo</th>
+              <th>Pico_Max</th>
+              <th>Pico_Min</th>
+              <th>Promedio_Picos</th>
+              <th>Mediana_Picos</th>
+              <th>Frecuencia_Dominante_Hz</th>
+            </tr>
+          </thead>
+          <tbody id="metricsBody">
+            <tr><td>X</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td></tr>
+            <tr><td>Y</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td></tr>
+            <tr><td>Z</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Historial CSV y Registro de eventos -->
+    <div class="grid-bottom">
+      <div class="card">
+        <h2>
+          Sesiones CSV Guardadas (Nombres Únicos)
+          <button onclick="loadSessions()" style="padding:4px 9px; font-size:0.76rem;">↻ Actualizar</button>
+        </h2>
+        <div id="sessionsFolder" style="font-size:0.75rem; color:var(--muted); margin-bottom:8px;"></div>
+        <div id="sessionList" class="session-list">
+          <div style="color:var(--muted);">Aún no hay sesiones guardadas.</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Registro de Eventos y Diagnóstico</h2>
+        <div id="eventLog" class="event-log"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    let latestState = null;
+    let rangeTouchedByUser = false;
+
+    function showToast(msg, isError = false) {
+      const t = document.getElementById("toast");
+      t.textContent = msg;
+      t.style.borderColor = isError ? "var(--danger)" : "var(--info)";
+      t.classList.add("show");
+      clearTimeout(t._timer);
+      t._timer = setTimeout(() => t.classList.remove("show"), 4000);
+    }
+
+    async function apiPost(url, body = {}) {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (!res.ok || data.ok === false) {
+        showToast(data.message || data.error || "Error en la operación", true);
+        return null;
+      }
+      return data;
+    }
+
+    function toggleRangeInputs() {
+      const enabled = document.getElementById("chkUseRange").checked;
+      document.getElementById("rangeStart").disabled = !enabled;
+      document.getElementById("rangeEnd").disabled = !enabled;
+      if (enabled && !rangeTouchedByUser) {
+        fillCurrentRange(false);
+      }
+    }
+
+    function fillCurrentRange(notify = true) {
+      if (!latestState || !latestState.session_start_time) {
+        if (notify) showToast("Aún no hay una sesión con datos capturados.", true);
+        return;
+      }
+      document.getElementById("rangeStart").value = latestState.session_start_time;
+      document.getElementById("rangeEnd").value = latestState.session_end_time;
+      if (notify) {
+        showToast(`Rango rellenado: ${latestState.session_start_time} a ${latestState.session_end_time}`);
+      }
+    }
+
+    document.getElementById("rangeStart").addEventListener("input", () => { rangeTouchedByUser = true; });
+    document.getElementById("rangeEnd").addEventListener("input", () => { rangeTouchedByUser = true; });
+
+    async function refreshPorts() {
+      try {
+        const res = await fetch("/api/ports");
+        const data = await res.json();
+        const sel = document.getElementById("portSelect");
+        const prev = sel.value;
+        sel.innerHTML = "";
+        if (!data.ports || data.ports.length === 0) {
+          sel.innerHTML = '<option value="">No se detectaron puertos COM</option>';
+        } else {
+          for (const p of data.ports) {
+            const opt = document.createElement("option");
+            opt.value = p.device;
+            opt.textContent = `${p.device} — ${p.description}`;
+            sel.appendChild(opt);
+          }
+          if (prev) sel.value = prev;
+        }
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    async function connectReal() {
+      const port = document.getElementById("portSelect").value;
+      if (!port) {
+        showToast("Selecciona un puerto COM donde esté el ESP32.", true);
+        return;
+      }
+      const data = await apiPost("/api/connect", { mode: "real", port, baudrate: 460800 });
+      if (data) showToast(data.message);
+    }
+
+    async function connectSim() {
+      const data = await apiPost("/api/connect", { mode: "sim" });
+      if (data) showToast("Modo Simulación activado. Pulsa 'Iniciar Captura' para probar.");
+    }
+
+    async function disconnect() {
+      await apiPost("/api/disconnect");
+      showToast("Desconectado.");
+    }
+
+    async function sendAction(url) {
+      if (url === "/api/start" || url === "/api/clear") {
+        rangeTouchedByUser = false;
+      }
+      const data = await apiPost(url);
+      if (data && data.message) showToast(data.message);
+    }
+
+    async function setSim(scenario) {
+      const data = await apiPost("/api/sim_scenario", { scenario });
+      if (data) showToast(`Escenario simulado: ${scenario === "mpu_error" ? "MPU DESCONECTADO" : scenario.toUpperCase()}`);
+    }
+
+    async function applyThresholds() {
+      const reposo = parseFloat(document.getElementById("thReposo").value);
+      const alerta = parseFloat(document.getElementById("thAlerta").value);
+      const peligro = parseFloat(document.getElementById("thPeligro").value);
+      const data = await apiPost("/api/thresholds", { reposo, alerta, peligro });
+      if (data) showToast("Umbrales aplicados y sincronizados con ESP32.");
+    }
+
+    async function saveCsv() {
+      const session_name = document.getElementById("sessionName").value.trim() || "sesion_motor";
+      const export_mode = document.getElementById("exportMode").value;
+      const use_time_range = document.getElementById("chkUseRange").checked;
+      const start_time = document.getElementById("rangeStart").value;
+      const end_time = document.getElementById("rangeEnd").value;
+
+      if (use_time_range && (!start_time || !end_time)) {
+        showToast("Indica tanto la hora de inicio como la hora de fin.", true);
+        return;
+      }
+
+      const data = await apiPost("/api/save_csv", {
+        session_name,
+        export_mode,
+        use_time_range,
+        start_time,
+        end_time,
+      });
+      if (data && data.files) {
+        const names = data.files.map(f => f.filename).join(", ");
+        showToast(`Guardado (${data.range_start} - ${data.range_end}): ${names}`);
+        loadSessions();
+        // Descargar automaticamente los archivos generados desde el navegador
+        data.files.forEach((file, idx) => {
+          setTimeout(() => {
+            const a = document.createElement("a");
+            a.href = `/api/download/${encodeURIComponent(file.filename)}`;
+            a.download = file.filename;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+          }, idx * 250);
+        });
+      }
+    }
+
+    async function loadSessions() {
+      try {
+        const res = await fetch("/api/sessions");
+        const data = await res.json();
+        document.getElementById("sessionsFolder").textContent = `Carpeta local: ${data.folder}`;
+        const list = document.getElementById("sessionList");
+        if (!data.sessions || data.sessions.length === 0) {
+          list.innerHTML = '<div style="color:var(--muted);">Aún no hay sesiones guardadas.</div>';
+          return;
+        }
+        list.innerHTML = data.sessions.map(s => `
+          <div class="session-item">
+            <div>
+              <div style="font-weight:600;">${s.filename}</div>
+              <div style="font-size:0.74rem; color:var(--muted);">${s.modified} · ${s.size_kb} KB</div>
+            </div>
+            <a href="/api/download/${encodeURIComponent(s.filename)}" download>⬇ Descargar</a>
+          </div>
+        `).join("");
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    function setBadge(id, cls, text) {
+      const el = document.getElementById(id);
+      el.className = `badge ${cls}`;
+      el.querySelector("span:last-child").textContent = text;
+    }
+
+    // ===================== RENDER DE GRAFICAS CANVAS =====================
+    function setupCanvas(canvas) {
+      const rect = canvas.parentElement.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      if (canvas.width !== Math.floor(rect.width * dpr) || canvas.height !== Math.floor(rect.height * dpr)) {
+        canvas.width = Math.floor(rect.width * dpr);
+        canvas.height = Math.floor(rect.height * dpr);
+      }
+      const ctx = canvas.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      return { ctx, w: rect.width, h: rect.height };
+    }
+
+    function drawWaveChart(state) {
+      const canvas = document.getElementById("waveCanvas");
+      const { ctx, w, h } = setupCanvas(canvas);
+      ctx.clearRect(0, 0, w, h);
+
+      const padL = 48, padR = 14, padT = 14, padB = 24;
+      const plotW = w - padL - padR;
+      const plotH = h - padT - padB;
+
+      const xs = state.wave.x || [];
+      const ys = state.wave.y || [];
+      const zs = state.wave.z || [];
+      const thAlerta = state.thresholds.alerta;
+      const thPeligro = state.thresholds.peligro;
+
+      let maxVal = Math.max(thAlerta * 1.2, 4.0);
+      for (let i = 0; i < xs.length; i++) {
+        maxVal = Math.max(maxVal, Math.abs(xs[i]), Math.abs(ys[i]), Math.abs(zs[i]));
+      }
+      maxVal = Math.ceil(maxVal * 1.15);
+
+      const yToPx = (v) => padT + plotH * 0.5 - (v / maxVal) * (plotH * 0.48);
+
+      ctx.strokeStyle = "#1e293b";
+      ctx.lineWidth = 1;
+      ctx.font = "11px monospace";
+      ctx.fillStyle = "#64748b";
+      const ticks = [-maxVal, -maxVal / 2, 0, maxVal / 2, maxVal];
+      for (const v of ticks) {
+        const py = yToPx(v);
+        ctx.beginPath();
+        ctx.moveTo(padL, py);
+        ctx.lineTo(w - padR, py);
+        ctx.stroke();
+        ctx.fillText(v.toFixed(1), 6, py + 4);
+      }
+
+      ctx.save();
+      ctx.setLineDash([5, 5]);
+      for (const sgn of [1, -1]) {
+        if (thAlerta <= maxVal) {
+          ctx.strokeStyle = "rgba(245,158,11,0.55)";
+          ctx.beginPath();
+          ctx.moveTo(padL, yToPx(sgn * thAlerta));
+          ctx.lineTo(w - padR, yToPx(sgn * thAlerta));
+          ctx.stroke();
+        }
+        if (thPeligro <= maxVal) {
+          ctx.strokeStyle = "rgba(239,68,68,0.65)";
+          ctx.beginPath();
+          ctx.moveTo(padL, yToPx(sgn * thPeligro));
+          ctx.lineTo(w - padR, yToPx(sgn * thPeligro));
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+
+      const drawSeries = (arr, color) => {
+        if (arr.length < 2) return;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        for (let i = 0; i < arr.length; i++) {
+          const px = padL + (i / (arr.length - 1)) * plotW;
+          const py = yToPx(arr[i]);
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+      };
+
+      drawSeries(xs, "#38bdf8");
+      drawSeries(ys, "#a78bfa");
+      drawSeries(zs, "#34d399");
+
+      if (xs.length < 2) {
+        ctx.fillStyle = "#64748b";
+        ctx.font = "13px sans-serif";
+        ctx.fillText("Esperando señal del MPU6050...", padL + 18, padT + plotH / 2 - 6);
+      }
+    }
+
+    function drawFftChart(state) {
+      const canvas = document.getElementById("fftCanvas");
+      const { ctx, w, h } = setupCanvas(canvas);
+      ctx.clearRect(0, 0, w, h);
+
+      const padL = 44, padR = 14, padT = 16, padB = 26;
+      const plotW = w - padL - padR;
+      const plotH = h - padT - padB;
+
+      const freqs = state.fft.freqs || [];
+      const mx = state.fft.mag_x || [];
+      const my = state.fft.mag_y || [];
+      const mz = state.fft.mag_z || [];
+
+      if (freqs.length < 4) {
+        ctx.fillStyle = "#64748b";
+        ctx.font = "13px sans-serif";
+        ctx.fillText("Inicia la captura para ver el espectro FFT...", 20, h / 2);
+        return;
+      }
+
+      const maxFreq = freqs[freqs.length - 1] || 250;
+      let maxMag = 1.0;
+      for (let i = 1; i < freqs.length; i++) {
+        maxMag = Math.max(maxMag, mx[i] || 0, my[i] || 0, mz[i] || 0);
+      }
+      maxMag *= 1.15;
+
+      ctx.strokeStyle = "#1e293b";
+      ctx.lineWidth = 1;
+      ctx.font = "11px monospace";
+      ctx.fillStyle = "#64748b";
+      for (let i = 0; i <= 4; i++) {
+        const py = padT + (i / 4) * plotH;
+        ctx.beginPath();
+        ctx.moveTo(padL, py);
+        ctx.lineTo(w - padR, py);
+        ctx.stroke();
+        const val = maxMag * (1 - i / 4);
+        ctx.fillText(val.toFixed(1), 6, py + 4);
+      }
+
+      const stepHz = maxFreq > 150 ? 50 : 25;
+      for (let f = 0; f <= maxFreq; f += stepHz) {
+        const px = padL + (f / maxFreq) * plotW;
+        ctx.beginPath();
+        ctx.moveTo(px, padT);
+        ctx.lineTo(px, padT + plotH);
+        ctx.stroke();
+        ctx.fillText(`${f}Hz`, px - 12, h - 7);
+      }
+
+      const drawSpec = (mags, color) => {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        for (let i = 1; i < freqs.length; i++) {
+          const px = padL + (freqs[i] / maxFreq) * plotW;
+          const py = padT + plotH - ((mags[i] || 0) / maxMag) * plotH;
+          if (i === 1) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+      };
+
+      drawSpec(mx, "#38bdf8");
+      drawSpec(my, "#a78bfa");
+      drawSpec(mz, "#34d399");
+    }
+
+    // ===================== ACTUALIZACION UI =====================
+    function updateUI(s) {
+      latestState = s;
+
+      if (s.mode === "real") setBadge("badgeConn", "ok", `ESP32 (${s.port})`);
+      else if (s.mode === "sim") setBadge("badgeConn", "info", "Modo Simulación");
+      else setBadge("badgeConn", "", "Desconectado");
+
+      if (s.mode === "disconnected") setBadge("badgeMpu", "", "MPU6050: --");
+      else if (s.mpu_ok) setBadge("badgeMpu", "ok", "MPU6050: OK");
+      else setBadge("badgeMpu", "danger", "MPU desconectado");
+
+      if (s.motor_status === "ENCENDIDO") setBadge("badgeMotor", "ok", "Motor: Encendido");
+      else if (s.motor_status === "APAGADO") setBadge("badgeMotor", "warn", "Motor: Apagado / Reposo");
+      else if (s.motor_status === "ERROR_MPU") setBadge("badgeMotor", "danger", "Motor: MPU desconectado");
+      else setBadge("badgeMotor", "", `Motor: ${s.motor_status}`);
+
+      if (s.peak_status === "SEGURO") setBadge("badgePeak", "ok", "Picos: Seguros");
+      else if (s.peak_status === "PRECAUCION") setBadge("badgePeak", "warn", "Picos: Elevados");
+      else if (s.peak_status === "PELIGRO") setBadge("badgePeak", "danger", "Picos: MUY ELEVADOS");
+      else if (s.peak_status === "REPOSO") setBadge("badgePeak", "info", "Picos: Reposo");
+      else if (s.peak_status === "ERROR") setBadge("badgePeak", "danger", "Picos: MPU desconectado");
+      else setBadge("badgePeak", "", "Picos: --");
+
+      const connected = s.mode !== "disconnected";
+      document.getElementById("btnDisconnect").disabled = !connected;
+      document.getElementById("btnStart").disabled = !connected || s.capturing;
+      document.getElementById("btnStop").disabled = !s.capturing;
+      document.getElementById("btnSaveCsv").disabled = s.session_samples < 5;
+      document.getElementById("simBar").classList.toggle("visible", s.mode === "sim");
+
+      // Rango horario capturado
+      const rangeLbl = document.getElementById("capturedRangeLabel");
+      if (s.session_start_time) {
+        rangeLbl.textContent = `Rango: ${s.session_start_time} → ${s.session_end_time}`;
+        if (!rangeTouchedByUser) {
+          document.getElementById("rangeStart").value = s.session_start_time;
+          document.getElementById("rangeEnd").value = s.session_end_time;
+        }
+      } else {
+        rangeLbl.textContent = "Sin datos";
+      }
+
+      // Alertas
+      const alertsArea = document.getElementById("alertsArea");
+      alertsArea.innerHTML = (s.alerts || []).map(a => `
+        <div class="alert-box ${a.level}">
+          <strong>${a.title}</strong>
+          <span>${a.detail}</span>
+        </div>
+      `).join("");
+
+      // KPIs
+      document.getElementById("kpiMaxPeak").textContent = `${s.recent_peaks.max.toFixed(2)} m/s²`;
+      const domMax = Math.max(s.fft.dom_x || 0, s.fft.dom_y || 0, s.fft.dom_z || 0);
+      document.getElementById("kpiDomFreq").textContent = `${domMax.toFixed(1)} Hz`;
+      document.getElementById("kpiDuration").textContent = `${s.session_duration_s.toFixed(1)} s`;
+      document.getElementById("kpiSamples").textContent = s.session_samples.toLocaleString("es-MX");
+      document.getElementById("kpiFs").textContent = `${s.fs_hz.toFixed(0)} Hz`;
+
+      if (s.last_saved_files && s.last_saved_files.length > 0) {
+        document.getElementById("lastSavedLabel").textContent = `Último guardado: ${s.last_saved_files.join(" + ")}`;
+      }
+
+      const tbody = document.getElementById("metricsBody");
+      tbody.innerHTML = (s.metrics || []).map(r => `
+        <tr>
+          <td>${r.Eje}</td>
+          <td>${Number(r.Tiempo_Reposo_s).toFixed(3)}</td>
+          <td>${Number(r.Porcentaje_Reposo).toFixed(2)}%</td>
+          <td>${Number(r.Pico_Max).toFixed(4)}</td>
+          <td>${Number(r.Pico_Min).toFixed(4)}</td>
+          <td>${Number(r.Promedio_Picos).toFixed(4)}</td>
+          <td>${Number(r.Mediana_Picos).toFixed(4)}</td>
+          <td>${Number(r.Frecuencia_Dominante_Hz).toFixed(2)}</td>
+        </tr>
+      `).join("");
+
+      const evEl = document.getElementById("eventLog");
+      evEl.innerHTML = (s.events || []).slice().reverse().map(ev => `
+        <div class="event-line ${ev.level}">
+          <span class="t">[${ev.time}]</span>${ev.msg}
+        </div>
+      `).join("");
+
+      drawWaveChart(s);
+      drawFftChart(s);
+    }
+
+    async function pollLoop() {
+      try {
+        const res = await fetch("/api/state");
+        if (res.ok) {
+          const s = await res.json();
+          updateUI(s);
+        }
+      } catch (e) {
+        setBadge("badgeConn", "danger", "Servidor detenido");
+      }
+      setTimeout(pollLoop, 120);
+    }
+
+    refreshPorts();
+    loadSessions();
+    pollLoop();
+  </script>
+</body>
+</html>
