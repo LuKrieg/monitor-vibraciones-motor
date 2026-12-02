@@ -93,8 +93,9 @@ unsigned long lastHealthCheckMs = 0;
 unsigned long lastLedUpdateMs = 0;
 unsigned long streamStartMs = 0;
 
-// Nivel pico reciente para actualizar el LED RGB suavemente
+// Nivel pico reciente y control de movimiento para el LED RGB
 float recentMaxPeak = 0.0f;
+unsigned long lastMotionMs = 0;
 String serialCmdBuffer = "";
 
 // ===================== CONTROL LED RGB ============================
@@ -110,34 +111,48 @@ void setRGB(bool r, bool g, bool b) {
   }
 }
 
+// Secuencia rapida de prueba al encender o al conectar el Dashboard:
+// Rojo -> Verde -> Azul (300 ms cada color)
+void runLedSelfTest() {
+  setRGB(true, false, false);   // Rojo
+  delay(300);
+  setRGB(false, true, false);   // Verde
+  delay(300);
+  setRGB(false, false, true);   // Azul
+  delay(300);
+  setRGB(false, false, false);  // Pausa breve
+  delay(100);
+}
+
 void updateStatusLED() {
   unsigned long now = millis();
   if (now - lastLedUpdateMs < 100) return;
   lastLedUpdateMs = now;
 
-  bool blinkFast = ((now / 150) % 2) == 0;
-
+  // 1) ROJO: Si no detecta el MPU6050
   if (!mpuOk) {
-    // Error critico: MPU desconectado -> Rojo parpadeante rapido
-    setRGB(blinkFast, false, false);
+    setRGB(true, false, false);
     return;
   }
 
+  // 2) AZUL: Todo bien en espera (MPU detectado y conectado)
   if (!streaming) {
-    // En espera (standby) -> Azul fijo
     setRGB(false, false, true);
     return;
   }
 
-  // En captura activa: evaluar estado de vibracion
-  if (recentMaxPeak >= umbralPeligro) {
-    setRGB(true, false, false);        // Rojo: Picos peligrosos
+  // 3) En captura activa:
+  bool motorApagado = (now - lastMotionMs) >= 1200;
+
+  if (recentMaxPeak >= umbralPeligro || motorApagado) {
+    // ROJO: Pico muy alto o motor apagado sin vibracion
+    setRGB(true, false, false);
   } else if (recentMaxPeak >= umbralAlerta) {
-    setRGB(true, true, false);         // Amarillo: Precaucion / elevados
-  } else if (recentMaxPeak <= umbralReposo) {
-    setRGB(false, false, true);        // Azul: Motor apagado / reposo
+    // VERDE: Alerta (picos elevados)
+    setRGB(false, true, false);
   } else {
-    setRGB(false, true, false);        // Verde: Vibracion normal segura
+    // AZUL: Todo bien (vibracion normal segura)
+    setRGB(false, false, true);
   }
 
   // Decaimiento suave del pico para el LED
@@ -273,6 +288,8 @@ void handleCommand(String cmd) {
       autoInitGravity();
       streaming = true;
       streamStartMs = millis();
+      lastMotionMs = streamStartMs;
+      recentMaxPeak = 0.0f;
       lastSampleUs = micros();
       Serial.println("OK,MPU_CONECTADO");
       Serial.println("INFO,INICIADO");
@@ -283,6 +300,9 @@ void handleCommand(String cmd) {
   } else if (cmd == "STOP") {
     streaming = false;
     Serial.println("INFO,DETENIDO");
+  } else if (cmd == "LEDTEST") {
+    runLedSelfTest();
+    Serial.println("INFO,LEDTEST_OK");
   } else if (cmd == "PING") {
     uint8_t who = 0;
     if (!readReg(REG_WHO_AM_I, who)) {
@@ -327,7 +347,8 @@ void setup() {
   pinMode(LED_R_PIN, OUTPUT);
   pinMode(LED_G_PIN, OUTPUT);
   pinMode(LED_B_PIN, OUTPUT);
-  setRGB(false, false, true); // Azul inicial
+  // Prueba visual al encender: Rojo -> Verde -> Azul
+  runLedSelfTest();
 
   Wire.begin(SDA_PIN, SCL_PIN);
   Wire.setClock(I2C_FREQ);
@@ -447,10 +468,13 @@ void loop() {
   float vibY = ayMs2 - gravEstY;
   float vibZ = azMs2 - gravEstZ;
 
-  // Actualizar pico reciente para el LED RGB
+  // Actualizar pico reciente y deteccion de motor encendido para el LED RGB
   float maxAxis = fmaxf(fabsf(vibX), fmaxf(fabsf(vibY), fabsf(vibZ)));
   if (maxAxis > recentMaxPeak) {
     recentMaxPeak = maxAxis;
+  }
+  if (maxAxis > umbralReposo) {
+    lastMotionMs = nowMs;
   }
 
   // Enviar paquete compacto: D,<tiempo_ms>,<ax>,<ay>,<az>

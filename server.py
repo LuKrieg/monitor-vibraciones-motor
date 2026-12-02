@@ -395,6 +395,8 @@ class VibrationMonitor:
         self.worker_thread = threading.Thread(target=self._serial_loop, daemon=True)
         self.worker_thread.start()
 
+        # Probar los 3 colores del LED RGB (Rojo -> Verde -> Azul) al conectar
+        self._send_serial_cmd("LEDTEST")
         self._send_serial_cmd("PING")
         self._sync_thresholds_to_esp()
         return True, f"Conectado en {port}"
@@ -501,6 +503,22 @@ class VibrationMonitor:
             self._log("Buffer de sesion limpiado.", "info")
         return True, "Datos limpiados"
 
+    def trigger_led_test(self) -> Tuple[bool, str]:
+        with self.lock:
+            mode = self.mode
+        if mode == "disconnected":
+            return False, "Conecta el ESP32 primero."
+        if mode == "sim":
+            with self.lock:
+                self._log("Prueba LED RGB (simulador): Rojo -> Verde -> Azul.", "info")
+            return True, "Prueba LED simulada"
+        ok = self._send_serial_cmd("LEDTEST")
+        if ok:
+            with self.lock:
+                self._log("Enviada prueba visual LED RGB (Rojo -> Verde -> Azul).", "info")
+            return True, "Prueba LED enviada al ESP32"
+        return False, "No se pudo enviar la prueba al ESP32."
+
     def update_thresholds(self, reposo: float, alerta: float, peligro: float) -> Tuple[bool, str]:
         if reposo < 0 or alerta <= reposo or peligro <= alerta:
             return False, "Los umbrales deben cumplir: 0 <= Reposo < Alerta < Peligro."
@@ -606,6 +624,8 @@ class VibrationMonitor:
                 if not self.mpu_ok:
                     self._log("MPU6050 conectado correctamente.", "ok")
                 self.mpu_ok = True
+            elif line.startswith("INFO,LEDTEST_OK"):
+                self._log("Prueba visual de LED RGB completada (Rojo -> Verde -> Azul).", "ok")
             elif line.startswith("PONG,"):
                 parts = line.split(",")
                 if len(parts) >= 3:
@@ -1097,6 +1117,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/clear":
             ok, msg = MONITOR.clear_session()
             self._send_json({"ok": ok, "message": msg})
+            return
+
+        if path == "/api/led_test":
+            ok, msg = MONITOR.trigger_led_test()
+            self._send_json({"ok": ok, "message": msg}, 200 if ok else 400)
             return
 
         if path == "/api/thresholds":

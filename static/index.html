@@ -393,12 +393,19 @@
           <button id="btnDisconnect" onclick="disconnect()" disabled>Desconectar</button>
         </div>
         <div class="row">
-          <button class="warn" onclick="connectSim()" style="width: 100%;">
-            Probar en Modo Simulación (Sin ESP32 conectado)
+          <button class="warn" onclick="connectSim()" style="flex: 1;">
+            Probar en Modo Simulación
+          </button>
+          <button id="btnLedTest" onclick="sendAction('/api/led_test')" disabled title="Enciende Rojo, Verde y Azul">
+            💡 Probar LED
           </button>
         </div>
         <div class="row" style="margin-top:6px;">
-          <span style="font-size:0.77rem; color:#86efac;">● Gravedad compensada automáticamente en el ESP32</span>
+          <span style="font-size:0.75rem; color:var(--muted);">
+            <strong style="color:#38bdf8;">● Azul:</strong> Todo bien ·
+            <strong style="color:#22c55e;">● Verde:</strong> Alerta ·
+            <strong style="color:#ef4444;">● Rojo:</strong> MPU desc. / Motor OFF / Pico alto
+          </span>
         </div>
         <div id="simBar" class="sim-bar">
           <span style="font-size:0.78rem; color:var(--muted);">Probar estados:</span>
@@ -468,15 +475,15 @@
         <h2>3. Umbrales de Seguridad (m/s²)</h2>
         <div class="row">
           <label style="flex: 1;">
-            Reposo (Motor OFF)
+            Reposo (LED Rojo)
             <input id="thReposo" type="number" step="0.05" value="0.35" />
           </label>
           <label style="flex: 1;">
-            Alerta (Amarillo)
+            Alerta (LED Verde)
             <input id="thAlerta" type="number" step="0.5" value="5.0" />
           </label>
           <label style="flex: 1;">
-            Peligro (Rojo)
+            Peligro (LED Rojo)
             <input id="thPeligro" type="number" step="0.5" value="12.0" />
           </label>
         </div>
@@ -958,6 +965,7 @@
 
       const connected = s.mode !== "disconnected";
       document.getElementById("btnDisconnect").disabled = !connected;
+      document.getElementById("btnLedTest").disabled = !connected;
       document.getElementById("btnStart").disabled = !connected || s.capturing;
       document.getElementById("btnStop").disabled = !s.capturing;
       document.getElementById("btnSaveCsv").disabled = s.session_samples < 5;
