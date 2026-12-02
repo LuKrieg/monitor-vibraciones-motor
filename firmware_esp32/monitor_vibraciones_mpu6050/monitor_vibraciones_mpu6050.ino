@@ -12,24 +12,31 @@
  *  - Indicador visual con LED RGB para estados de seguridad, reposo y errores.
  *  - Control remoto desde el Dashboard PC via puerto Serial (460800 baudios).
  *
- * Conexiones recomendadas:
- *  - MPU6050 SDA -> Resistencia 150 Ohm -> GPIO 21
- *  - MPU6050 SCL -> Resistencia 150 Ohm -> GPIO 22
- *  - LED RGB Rojo  -> Resistencia 330 Ohm -> GPIO 25
- *  - LED RGB Verde -> Resistencia 150 Ohm -> GPIO 26
- *  - LED RGB Azul  -> Resistencia 150 Ohm -> GPIO 27
+ * Conexiones configuradas (ESP32 30 pines):
+ *  - MPU6050 VCC -> 3V3 (con capacitor 100 nF a GND)
+ *  - MPU6050 GND -> GND (y AD0 -> GND)
+ *  - MPU6050 SDA -> Resistencia 150 Ohm -> D2  (GPIO 2)
+ *  - MPU6050 SCL -> Resistencia 150 Ohm -> D22 (GPIO 22)
+ *  - LED RGB Rojo  -> Resistencia 150 Ohm -> D14 (GPIO 14)
+ *  - LED RGB Verde -> Resistencia 100 Ohm -> D27 (GPIO 27)
+ *  - LED RGB Azul  -> Resistencia 100 Ohm -> D26 (GPIO 26)
+ *
+ * Nota al subir el codigo (flasheo): D2 (GPIO 2) es un pin strapping de arranque.
+ * Si Arduino IDE muestra error al subir el firmware mientras el MPU6050 esta
+ * conectado (por su pull-up interno en SDA), desconecta temporalmente el MPU6050
+ * para subir el codigo y vuelve a conectarlo despues.
  */
 
 #include <Wire.h>
 #include <math.h>
 
 // ===================== CONFIGURACION DE PINES =====================
-#define SDA_PIN           21
+#define SDA_PIN           2
 #define SCL_PIN           22
 
-#define LED_R_PIN         25
-#define LED_G_PIN         26
-#define LED_B_PIN         27
+#define LED_R_PIN         14
+#define LED_G_PIN         27
+#define LED_B_PIN         26
 
 // Cambia a true si tu LED RGB es de ANODO COMUN (pin comun conectado a 3.3V)
 // Dejalo en false si es de CATODO COMUN (pin comun conectado a GND)

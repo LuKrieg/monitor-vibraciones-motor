@@ -22,17 +22,17 @@ Sistema embebido + dashboard web local en tiempo real para medir vibraciones, ac
 Eje,Tiempo_Reposo_s,Porcentaje_Reposo,Pico_Max,Pico_Min,Promedio_Picos,Mediana_Picos,Frecuencia_Dominante_Hz
 ```
 
-## Conexiones recomendadas
+## Conexiones finales (ESP32 de 30 pines)
 
-| Señal | ESP32 DevKit | Protección / Componente | Destino |
+| Señal | ESP32 DevKit (30 pines) | Protección / Componente | Destino |
 | :--- | :--- | :--- | :--- |
-| Alimentación | `5V` (o `3V3`) | Capacitor `100 nF (104)` entre `VCC` y `GND` junto al sensor | `GY-521 VCC` |
+| Alimentación | `3V3` | Capacitor `100 nF (104)` entre `VCC` y `GND` junto al sensor | `GY-521 VCC` |
 | Tierra | `GND` | Malla del cable blindado aterrizada **solo en la ESP32** | `GY-521 GND` y `AD0` |
-| I2C Datos | `GPIO 21` | Resistencia `150 Ω` en serie (lado ESP32) | `GY-521 SDA` |
-| I2C Reloj | `GPIO 22` | Resistencia `150 Ω` en serie (lado ESP32) | `GY-521 SCL` |
-| LED Rojo | `GPIO 25` | Resistencia `330 Ω` | LED RGB (R) |
-| LED Verde | `GPIO 26` | Resistencia `150 Ω` | LED RGB (G) |
-| LED Azul | `GPIO 27` | Resistencia `150 Ω` | LED RGB (B) |
+| I2C Datos | `D2` (`GPIO 2`) | Resistencia `150 Ω` en serie (lado ESP32) | `GY-521 SDA` |
+| I2C Reloj | `D22` (`GPIO 22`) | Resistencia `150 Ω` en serie (lado ESP32) | `GY-521 SCL` |
+| LED Rojo | `D14` (`GPIO 14`) | Resistencia `150 Ω` | LED RGB (R) |
+| LED Verde | `D27` (`GPIO 27`) | Resistencia `100 Ω` | LED RGB (G) |
+| LED Azul | `D26` (`GPIO 26`) | Resistencia `100 Ω` | LED RGB (B) |
 
 ## Requisitos y ejecución
 
