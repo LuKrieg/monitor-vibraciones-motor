@@ -28,11 +28,11 @@ Eje,Tiempo_Reposo_s,Porcentaje_Reposo,Pico_Max,Pico_Min,Promedio_Picos,Mediana_P
 | :--- | :--- | :--- | :--- |
 | Alimentación | `3V3` | Capacitor `100 nF (104)` entre `VCC` y `GND` junto al sensor | `GY-521 VCC` |
 | Tierra | `GND` | Malla del cable blindado aterrizada **solo en la ESP32** | `GY-521 GND` y `AD0` |
-| I2C Datos | `D2` (`GPIO 2`) | Resistencia `150 Ω` en serie (lado ESP32) | `GY-521 SDA` |
-| I2C Reloj | `D22` (`GPIO 22`) | Resistencia `150 Ω` en serie (lado ESP32) | `GY-521 SCL` |
-| LED Rojo | `D14` (`GPIO 14`) | Resistencia `150 Ω` | LED RGB (R) |
-| LED Verde | `D27` (`GPIO 27`) | Resistencia `100 Ω` | LED RGB (G) |
-| LED Azul | `D26` (`GPIO 26`) | Resistencia `100 Ω` | LED RGB (B) |
+| I2C Datos | `D22` (`GPIO 22`) | Resistencia `150 Ω` en serie (lado ESP32) | `GY-521 SDA` |
+| I2C Reloj | `D21` (`GPIO 21`) | Resistencia `150 Ω` en serie (lado ESP32) | `GY-521 SCL` |
+| LED Rojo | `D25` (`GPIO 25`) | Resistencia limitadora | LED RGB (R) |
+| LED Azul | `D26` (`GPIO 26`) | Resistencia limitadora | LED RGB (B) |
+| LED Verde | `D27` (`GPIO 27`) | Resistencia limitadora | LED RGB (G) |
 
 ## Requisitos y ejecución
 
