@@ -347,6 +347,7 @@ class VibrationMonitor:
         # Registro de eventos del sistema
         self.events: deque = deque(maxlen=40)
         self.last_saved_files: List[str] = []
+        self._last_diag_line: str = ""
 
         # Cache ligera para FFT en vivo
         self._last_fft_compute: float = 0.0
@@ -626,6 +627,11 @@ class VibrationMonitor:
                 self.mpu_ok = True
             elif line.startswith("INFO,LEDTEST_OK"):
                 self._log("Prueba visual de LED RGB completada (Rojo -> Verde -> Azul).", "ok")
+            elif line.startswith("DIAG,"):
+                if line != self._last_diag_line:
+                    self._last_diag_line = line
+                    lvl = "ok" if "MPU_OK" in line else "error"
+                    self._log(f"Diagnostico I2C: {line}", lvl)
             elif line.startswith("PONG,"):
                 parts = line.split(",")
                 if len(parts) >= 3:

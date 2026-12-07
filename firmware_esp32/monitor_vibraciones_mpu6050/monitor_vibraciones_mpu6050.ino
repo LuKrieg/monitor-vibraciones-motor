@@ -43,9 +43,10 @@
 #define LED_ANODO_COMUN   false
 
 // ===================== CONFIGURACION I2C Y SENSOR =================
-#define MPU_ADDR          0x68
-// Si notas ruido en el cable de 40 cm, baja I2C_FREQ a 100000 (100 kHz)
-#define I2C_FREQ          400000
+// Se detecta automaticamente 0x68 (AD0=GND) o 0x69 (AD0=VCC)
+uint8_t mpuAddr = 0x68;
+// 100 kHz es mucho mas estable con cable blindado de 40 cm + resistencias 150 Ohm + pin D2
+#define I2C_FREQ          100000
 
 // Frecuencia de muestreo: 500 Hz (periodo = 2000 us, Nyquist = 250 Hz)
 // Permite capturar armonicos de motores 50/60 Hz (60, 120, 180, 240 Hz)
@@ -188,27 +189,27 @@ void recoverI2CBus() {
 }
 
 bool writeReg(uint8_t reg, uint8_t val) {
-  Wire.beginTransmission(MPU_ADDR);
+  Wire.beginTransmission(mpuAddr);
   Wire.write(reg);
   Wire.write(val);
   return (Wire.endTransmission(true) == 0);
 }
 
 bool readReg(uint8_t reg, uint8_t &val) {
-  Wire.beginTransmission(MPU_ADDR);
+  Wire.beginTransmission(mpuAddr);
   Wire.write(reg);
   if (Wire.endTransmission(false) != 0) return false;
-  if (Wire.requestFrom((uint8_t)MPU_ADDR, (uint8_t)1, (uint8_t)true) != 1) return false;
+  if (Wire.requestFrom((uint8_t)mpuAddr, (uint8_t)1, (uint8_t)true) != 1) return false;
   val = Wire.read();
   return true;
 }
 
 bool readAccelRaw(int16_t &ax, int16_t &ay, int16_t &az) {
-  Wire.beginTransmission(MPU_ADDR);
+  Wire.beginTransmission(mpuAddr);
   Wire.write(REG_ACCEL_XOUT_H);
   if (Wire.endTransmission(false) != 0) return false;
 
-  uint8_t count = Wire.requestFrom((uint8_t)MPU_ADDR, (uint8_t)6, (uint8_t)true);
+  uint8_t count = Wire.requestFrom((uint8_t)mpuAddr, (uint8_t)6, (uint8_t)true);
   if (count != 6) return false;
 
   uint8_t xh = Wire.read(); uint8_t xl = Wire.read();
@@ -221,12 +222,26 @@ bool readAccelRaw(int16_t &ax, int16_t &ay, int16_t &az) {
   return true;
 }
 
+bool probeAddress(uint8_t addr, uint8_t &whoAmI) {
+  mpuAddr = addr;
+  if (!readReg(REG_WHO_AM_I, whoAmI)) return false;
+  // Acepta MPU6050 original (0x68) y clones compatibles (mientras no sea 0x00 ni 0xFF)
+  return (whoAmI != 0x00 && whoAmI != 0xFF);
+}
+
 bool initMPU6050() {
   uint8_t whoAmI = 0;
-  if (!readReg(REG_WHO_AM_I, whoAmI)) {
-    return false;
+  bool found = probeAddress(0x68, whoAmI);
+  if (!found) {
+    found = probeAddress(0x69, whoAmI);
   }
-  if (whoAmI != 0x68 && whoAmI != 0x70 && whoAmI != 0x72 && whoAmI != 0x98) {
+  if (!found) {
+    int sdaLevel = digitalRead(SDA_PIN);
+    int sclLevel = digitalRead(SCL_PIN);
+    Serial.print("DIAG,SIN_RESPUESTA,SDA=");
+    Serial.print(sdaLevel);
+    Serial.print(",SCL=");
+    Serial.println(sclLevel);
     return false;
   }
 
@@ -246,6 +261,11 @@ bool initMPU6050() {
   consecI2CErrors = 0;
   frozenCount = 0;
   gravInitialized = false;
+
+  Serial.print("DIAG,MPU_OK,ADDR=0x");
+  Serial.print(mpuAddr, HEX);
+  Serial.print(",WHO=0x");
+  Serial.println(whoAmI, HEX);
   return true;
 }
 
