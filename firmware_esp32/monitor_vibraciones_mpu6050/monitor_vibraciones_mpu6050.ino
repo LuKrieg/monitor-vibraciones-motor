@@ -38,9 +38,12 @@
 #define LED_ANODO_COMUN   false
 
 // ===================== CONFIGURACION I2C Y SENSOR =================
-// Se detecta automaticamente 0x68 (AD0=GND) o 0x69 (AD0=VCC)
+// Se detecta automaticamente 0x68 (AD0=GND) o 0x69 (AD0=VCC),
+// y tambien prueba ambos ordenes de pines (22/21 y 21/22) por si SDA/SCL quedaron invertidos.
+int activeSdaPin = SDA_PIN;
+int activeSclPin = SCL_PIN;
 uint8_t mpuAddr = 0x68;
-// 100 kHz es mucho mas estable con cable blindado de 40 cm + resistencias 150 Ohm + pin D2
+// 100 kHz es mucho mas estable con cable blindado de 40 cm + resistencias 150 Ohm
 #define I2C_FREQ          100000
 
 // Frecuencia de muestreo: 500 Hz (periodo = 2000 us, Nyquist = 250 Hz)
@@ -157,30 +160,34 @@ void updateStatusLED() {
 
 // ===================== RECUPERACION BUS I2C =======================
 // Si un pico del motor AC deja SDA atascada en LOW, envia 9 pulsos en SCL
-void recoverI2CBus() {
+void recoverI2CBusOnPins(int sda, int scl) {
   Wire.end();
-  pinMode(SDA_PIN, INPUT_PULLUP);
-  pinMode(SCL_PIN, OUTPUT);
+  pinMode(sda, INPUT_PULLUP);
+  pinMode(scl, OUTPUT);
 
   for (int i = 0; i < 9; i++) {
-    digitalWrite(SCL_PIN, HIGH);
+    digitalWrite(scl, HIGH);
     delayMicroseconds(10);
-    digitalWrite(SCL_PIN, LOW);
+    digitalWrite(scl, LOW);
     delayMicroseconds(10);
   }
 
   // Generar condicion STOP manual
-  pinMode(SDA_PIN, OUTPUT);
-  digitalWrite(SDA_PIN, LOW);
+  pinMode(sda, OUTPUT);
+  digitalWrite(sda, LOW);
   delayMicroseconds(10);
-  digitalWrite(SCL_PIN, HIGH);
+  digitalWrite(scl, HIGH);
   delayMicroseconds(10);
-  digitalWrite(SDA_PIN, HIGH);
+  digitalWrite(sda, HIGH);
   delayMicroseconds(10);
 
-  Wire.begin(SDA_PIN, SCL_PIN);
+  Wire.begin(sda, scl);
   Wire.setClock(I2C_FREQ);
   Wire.setTimeOut(20);
+}
+
+void recoverI2CBus() {
+  recoverI2CBusOnPins(activeSdaPin, activeSclPin);
 }
 
 bool writeReg(uint8_t reg, uint8_t val) {
@@ -193,7 +200,7 @@ bool writeReg(uint8_t reg, uint8_t val) {
 bool readReg(uint8_t reg, uint8_t &val) {
   Wire.beginTransmission(mpuAddr);
   Wire.write(reg);
-  if (Wire.endTransmission(false) != 0) return false;
+  if (Wire.endTransmission(true) != 0) return false;
   if (Wire.requestFrom((uint8_t)mpuAddr, (uint8_t)1, (uint8_t)true) != 1) return false;
   val = Wire.read();
   return true;
@@ -202,7 +209,7 @@ bool readReg(uint8_t reg, uint8_t &val) {
 bool readAccelRaw(int16_t &ax, int16_t &ay, int16_t &az) {
   Wire.beginTransmission(mpuAddr);
   Wire.write(REG_ACCEL_XOUT_H);
-  if (Wire.endTransmission(false) != 0) return false;
+  if (Wire.endTransmission(true) != 0) return false;
 
   uint8_t count = Wire.requestFrom((uint8_t)mpuAddr, (uint8_t)6, (uint8_t)true);
   if (count != 6) return false;
@@ -224,19 +231,58 @@ bool probeAddress(uint8_t addr, uint8_t &whoAmI) {
   return (whoAmI != 0x00 && whoAmI != 0xFF);
 }
 
+bool tryInitOnPins(int sda, int scl, uint8_t &whoAmI) {
+  activeSdaPin = sda;
+  activeSclPin = scl;
+  recoverI2CBusOnPins(sda, scl);
+  delay(5);
+
+  if (probeAddress(0x68, whoAmI)) return true;
+  if (probeAddress(0x69, whoAmI)) return true;
+  return false;
+}
+
+String scanI2CAddresses() {
+  String found = "";
+  for (uint8_t addr = 0x03; addr <= 0x77; addr++) {
+    Wire.beginTransmission(addr);
+    if (Wire.endTransmission(true) == 0) {
+      if (found.length() > 0) found += ";";
+      found += "0x";
+      if (addr < 16) found += "0";
+      found += String(addr, HEX);
+    }
+  }
+  return found.length() > 0 ? found : "NINGUNO";
+}
+
 bool initMPU6050() {
   uint8_t whoAmI = 0;
-  bool found = probeAddress(0x68, whoAmI);
+
+  // 1) Probar primero el orden configurado (SDA=22, SCL=21)
+  bool found = tryInitOnPins(SDA_PIN, SCL_PIN, whoAmI);
+  // 2) Si no responde, probar orden invertido (SDA=21, SCL=22) automaticamente
   if (!found) {
-    found = probeAddress(0x69, whoAmI);
+    found = tryInitOnPins(SCL_PIN, SDA_PIN, whoAmI);
   }
+
   if (!found) {
+    // Volver al par principal y reportar diagnostico completo con escaneo I2C
+    activeSdaPin = SDA_PIN;
+    activeSclPin = SCL_PIN;
+    Wire.end();
+    Wire.begin(SDA_PIN, SCL_PIN);
+    Wire.setClock(I2C_FREQ);
+    Wire.setTimeOut(20);
+    String scanRes = scanI2CAddresses();
     int sdaLevel = digitalRead(SDA_PIN);
     int sclLevel = digitalRead(SCL_PIN);
-    Serial.print("DIAG,SIN_RESPUESTA,SDA=");
+    Serial.print("DIAG,SIN_RESPUESTA,D22=");
     Serial.print(sdaLevel);
-    Serial.print(",SCL=");
-    Serial.println(sclLevel);
+    Serial.print(",D21=");
+    Serial.print(sclLevel);
+    Serial.print(",SCAN=");
+    Serial.println(scanRes);
     return false;
   }
 
@@ -257,7 +303,11 @@ bool initMPU6050() {
   frozenCount = 0;
   gravInitialized = false;
 
-  Serial.print("DIAG,MPU_OK,ADDR=0x");
+  Serial.print("DIAG,MPU_OK,SDA=D");
+  Serial.print(activeSdaPin);
+  Serial.print(",SCL=D");
+  Serial.print(activeSclPin);
+  Serial.print(",ADDR=0x");
   Serial.print(mpuAddr, HEX);
   Serial.print(",WHO=0x");
   Serial.println(whoAmI, HEX);
