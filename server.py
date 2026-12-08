@@ -1,6 +1,13 @@
 """
 Servidor local y analizador en tiempo real para Monitor de Vibraciones de Motor AC
 ==================================================================================
+Conectividad: Wi-Fi (TCP puerto 3333 + autodescubrimiento UDP 4210), USB Serial
+              y Modo Simulacion integrado.
+Analisis:     FFT, caracterizacion armonica automatica del motor (Senales y Sistemas:
+              fundamental f1, armonicos 2f1..5f1, THD, RMS espectral, factor de cresta
+              y piso de ruido para auto-calcular umbrales al cambiar de motor),
+              deteccion de fallos y exportacion CSV con seleccion de rango horario.
+
 Requisitos: Python 3.9+ y pyserial (sin dependencias adicionales).
 Ejecucion:  python server.py
 Dashboard:  http://127.0.0.1:8000
@@ -17,6 +24,7 @@ import math
 import os
 import random
 import re
+import socket
 import statistics
 import threading
 import time
@@ -35,6 +43,9 @@ BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 SESSIONS_DIR = BASE_DIR / "sesiones_csv"
 SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+
+UDP_BEACON_PORT = 4210
+DEFAULT_WIFI_PORT = 3333
 
 CSV_HEADERS = [
     "Eje",
@@ -159,6 +170,180 @@ def compute_fft_spectrum(
     return freqs, mags, round(dom_freq, 2)
 
 
+# ======= CARACTERIZACION ARMONICA AUTOMATICA (SENALES Y SISTEMAS) =======
+def profile_motor_harmonics(
+    ts: Sequence[float],
+    xs: Sequence[float],
+    ys: Sequence[float],
+    zs: Sequence[float],
+) -> Tuple[bool, Dict[str, object]]:
+    """
+    Analiza la vibracion normal de cualquier motor AC en el dominio de la frecuencia
+    (FFT + armonicos 1x..5x + THD + RMS + Factor de Cresta + piso de ruido) y calcula
+    automaticamente los umbrales de Reposo, Alerta y Peligro adaptados a ese motor.
+    """
+    n = len(ts)
+    if n < 128:
+        return False, {"error": "Se necesitan al menos 128 muestras (~0.5 s) con el motor encendido."}
+
+    # Verificar que el motor realmente este vibrando (no apagado)
+    def axis_rms(vals: Sequence[float]) -> float:
+        m = sum(vals) / len(vals)
+        return math.sqrt(sum((v - m) ** 2 for v in vals) / len(vals))
+
+    rms_x = axis_rms(xs)
+    rms_y = axis_rms(ys)
+    rms_z = axis_rms(zs)
+    rms_max_axis = max(rms_x, rms_y, rms_z)
+    rms_3d = math.sqrt(rms_x ** 2 + rms_y ** 2 + rms_z ** 2)
+
+    peak_x = max(abs(v) for v in xs)
+    peak_y = max(abs(v) for v in ys)
+    peak_z = max(abs(v) for v in zs)
+    overall_peak = max(peak_x, peak_y, peak_z)
+    if overall_peak < 0.20 or rms_3d < 0.12:
+        return False, {
+            "error": (
+                f"El motor parece apagado (RMS 3D = {rms_3d:.3f} m/s², pico = {overall_peak:.3f} m/s²). "
+                "Enciende el motor en operacion normal antes de auto-detectar sus armonicos."
+            )
+        }
+
+    # 1) FFT de alta resolucion en los 3 ejes y espectro combinado 3D (invariante a la orientacion)
+    fx, mx, _ = compute_fft_spectrum(ts, xs, max_n=2048, min_freq_hz=4.0)
+    _, my, _ = compute_fft_spectrum(ts, ys, max_n=2048, min_freq_hz=4.0)
+    _, mz, _ = compute_fft_spectrum(ts, zs, max_n=2048, min_freq_hz=4.0)
+    if len(fx) < 16:
+        return False, {"error": "No fue posible calcular el espectro FFT del motor."}
+
+    mag_3d = [math.sqrt(mx[k] ** 2 + my[k] ** 2 + mz[k] ** 2) for k in range(len(fx))]
+    nyquist = fx[-1]
+
+    # 2) Encontrar frecuencia fundamental dominante f1 (>= 5 Hz)
+    best_k = -1
+    best_mag = 0.0
+    for k in range(1, len(fx)):
+        if fx[k] < 5.0:
+            continue
+        if mag_3d[k] > best_mag:
+            best_mag = mag_3d[k]
+            best_k = k
+
+    if best_k <= 0 or best_mag < 0.02:
+        return False, {"error": "No se detecto un pico fundamental claro en el espectro del motor."}
+
+    # Interpolacion parabolica para f1 exacta
+    df = fx[1] - fx[0] if len(fx) > 1 else 1.0
+    f1 = fx[best_k]
+    if 1 < best_k < len(fx) - 1:
+        y0, y1, y2 = mag_3d[best_k - 1], mag_3d[best_k], mag_3d[best_k + 1]
+        denom = y0 - 2.0 * y1 + y2
+        if abs(denom) > 1e-9:
+            delta = max(-0.5, min(0.5, 0.5 * (y0 - y2) / denom))
+            f1 = (best_k + delta) * df
+
+    # 3) Extraer amplitud de armonicos 1*f1, 2*f1, 3*f1, 4*f1, 5*f1 dentro de Nyquist
+    harmonics: List[Dict[str, float]] = []
+    harmonic_bins = set()
+    for order in range(1, 6):
+        target_f = order * f1
+        if target_f >= nyquist * 0.99:
+            break
+        tol_hz = max(2.5, 0.045 * target_f)
+        amp = 0.0
+        peak_freq = target_f
+        for k in range(1, len(fx)):
+            if abs(fx[k] - target_f) <= tol_hz:
+                harmonic_bins.add(k)
+                if mag_3d[k] > amp:
+                    amp = mag_3d[k]
+                    peak_freq = fx[k]
+        harmonics.append({
+            "orden": order,
+            "frecuencia_hz": round(peak_freq, 2),
+            "amplitud_ms2": round(amp, 4),
+        })
+
+    a1 = harmonics[0]["amplitud_ms2"] if harmonics else best_mag
+    higher_sq = sum(h["amplitud_ms2"] ** 2 for h in harmonics[1:])
+    thd_pct = (math.sqrt(higher_sq) / max(a1, 1e-6)) * 100.0
+
+    # 4) Piso de ruido espectral (bins fuera de las bandas armonicas) y verificacion SNR
+    noise_bins = [
+        mag_3d[k] for k in range(1, len(fx))
+        if fx[k] >= 3.0 and k not in harmonic_bins
+    ]
+    noise_floor_spec = statistics.median(noise_bins) if noise_bins else 0.02
+    if best_mag / max(noise_floor_spec, 1e-6) < 4.0:
+        return False, {
+            "error": (
+                "No se detecto una señal periodica clara sobre el ruido de fondo (SNR bajo). "
+                "Asegurate de que el motor este encendido y el sensor firme."
+            )
+        }
+    noise_floor_time = noise_floor_spec * math.sqrt(max(1, len(fx) / 4.0))
+
+    # 5) Envolvente de picos normales (percentil 95 en bloques de 50 ms)
+
+    block_peaks: List[float] = []
+    idx = 0
+    while idx < n:
+        t0 = ts[idx]
+        end = idx + 1
+        while end < n and (ts[end] - t0) < 0.05:
+            end += 1
+        bp = max(max(abs(xs[i]), abs(ys[i]), abs(zs[i])) for i in range(idx, end))
+        block_peaks.append(bp)
+        idx = end
+
+    block_peaks.sort()
+    p95_idx = min(len(block_peaks) - 1, int(0.95 * len(block_peaks)))
+    a_base = block_peaks[p95_idx] if block_peaks else overall_peak
+    crest_factor = a_base / max(rms_max_axis, 1e-6)
+
+    # 6) Calculo automatico de umbrales adaptados a ESTE motor (criterio ISO relativo +6 dB / +10 dB):
+    # - Reposo: entre piso de ruido y 18% de la amplitud normal del motor
+    umbral_reposo = max(0.15, min(0.20 * a_base, max(0.18, 2.2 * noise_floor_time)))
+    umbral_reposo = round(min(umbral_reposo, 0.35 * a_base), 2)
+    if umbral_reposo < 0.10:
+        umbral_reposo = 0.10
+
+    # Si el motor ya tiene THD elevada (>45%), estrechamos ligeramente el margen de alerta
+    thd_factor = 0.90 if thd_pct > 45.0 else (0.95 if thd_pct > 25.0 else 1.0)
+    umbral_alerta = round(max(umbral_reposo + 0.5, a_base * 1.80 * thd_factor), 2)
+    umbral_peligro = round(max(umbral_alerta + 1.0, a_base * 3.10 * thd_factor), 2)
+
+    # Diagnostico cualitativo de salud armonica
+    if thd_pct < 25.0 and crest_factor < 2.6:
+        estado_armonico = "Balanceado (baja distorsion armonica)"
+    elif thd_pct < 55.0:
+        estado_armonico = "Armonicos moderados (posible ligera desalineacion o carga)"
+    else:
+        estado_armonico = "Armonicos altos (revisar alineacion, fijacion o rodamientos)"
+
+    profile = {
+        "timestamp": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "samples_analyzed": n,
+        "frecuencia_fundamental_hz": round(f1, 2),
+        "rpm_2polos_est": round(f1 * 60.0, 0),
+        "rpm_4polos_est": round(f1 * 30.0, 0),
+        "armonicos": harmonics,
+        "thd_pct": round(thd_pct, 2),
+        "rms_3d_ms2": round(rms_3d, 3),
+        "rms_max_eje_ms2": round(rms_max_axis, 3),
+        "amplitud_base_p95_ms2": round(a_base, 3),
+        "factor_cresta": round(crest_factor, 2),
+        "piso_ruido_ms2": round(noise_floor_time, 3),
+        "estado_armonico": estado_armonico,
+        "umbrales": {
+            "reposo": umbral_reposo,
+            "alerta": umbral_alerta,
+            "peligro": umbral_peligro,
+        },
+    }
+    return True, profile
+
+
 # ===================== CALCULO DE METRICAS CSV =====================
 def compute_axis_metrics(
     axis_name: str,
@@ -180,7 +365,6 @@ def compute_axis_metrics(
             "Frecuencia_Dominante_Hz": 0.0,
         }
 
-    # Ventanas cortas de 100 ms (~6 ciclos a 60 Hz) para no contar cruces por cero como reposo
     total_time = 0.0
     rest_time = 0.0
     win_start = 0
@@ -207,7 +391,6 @@ def compute_axis_metrics(
     pico_max = max(vals)
     pico_min = min(vals)
 
-    # Picos locales por encima del umbral de reposo
     peaks_mag: List[float] = []
     for i in range(1, n - 1):
         v = vals[i]
@@ -223,7 +406,6 @@ def compute_axis_metrics(
         prom_picos = 0.0
         med_picos = 0.0
 
-    # Frecuencia dominante sobre el segmento de mayor energia del tramo seleccionado
     max_abs = max(abs(pico_max), abs(pico_min))
     if max_abs <= umbral_reposo or n < 32:
         dom_freq = 0.0
@@ -268,7 +450,6 @@ def sanitize_filename(name: str) -> str:
 
 
 def build_unique_csv_path(session_name: str, range_tag: str = "", suffix: str = "") -> Path:
-    """Genera un nombre de archivo unico con fecha/hora y contador anti-colision."""
     base = sanitize_filename(session_name)
     stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
     tag_part = f"_{range_tag}" if range_tag else ""
@@ -281,7 +462,6 @@ def build_unique_csv_path(session_name: str, range_tag: str = "", suffix: str = 
 
 
 def parse_hms_to_epoch(hms: str, anchor_epoch: float) -> Optional[float]:
-    """Convierte 'HH:MM' o 'HH:MM:SS' a timestamp local basado en la fecha de anchor_epoch."""
     hms = hms.strip()
     if not hms:
         return None
@@ -296,7 +476,6 @@ def parse_hms_to_epoch(hms: str, anchor_epoch: float) -> Optional[float]:
         return None
     if not (0 <= hh <= 23 and 0 <= mm <= 59 and 0 <= ss <= 59):
         return None
-
     anchor_dt = dt.datetime.fromtimestamp(anchor_epoch)
     target_dt = anchor_dt.replace(hour=hh, minute=mm, second=ss, microsecond=0)
     return target_dt.timestamp()
@@ -314,53 +493,52 @@ class VibrationMonitor:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.ser: Optional[serial.Serial] = None
+        self.tcp_sock: Optional[socket.socket] = None
         self.worker_thread: Optional[threading.Thread] = None
         self.stop_event = threading.Event()
 
         # Estado de conexion y hardware
-        self.mode: str = "disconnected"  # "disconnected" | "real" | "sim"
-        self.port: str = ""
+        self.mode: str = "disconnected"  # "disconnected" | "real" | "wifi" | "sim"
+        self.port: str = ""              # COMx o IP:3333
         self.baudrate: int = 460800
         self.mpu_ok: bool = False
         self.capturing: bool = False
         self.last_data_wall_time: float = 0.0
-        self.sim_scenario: str = "normal"  # "normal" | "alerta" | "peligro" | "apagado" | "mpu_error"
+        self.sim_scenario: str = "normal"
+
+        # Auto-perfilado armonico del motor
+        self.profiling: bool = False
+        self.profiling_progress: int = 0
+        self.motor_profile: Optional[Dict[str, object]] = None
 
         # Umbrales configurables (en m/s^2)
         self.umbral_reposo: float = 0.35
         self.umbral_alerta: float = 5.0
         self.umbral_peligro: float = 12.0
 
-        # Buffers compactos en memoria para sesiones largas (varias horas a 500 Hz)
+        # Buffers compactos en memoria para sesiones largas
         self.session_wall = array.array("d")
         self.session_t = array.array("f")
         self.session_x = array.array("f")
         self.session_y = array.array("f")
         self.session_z = array.array("f")
 
-        # Buffers rapidos para graficas en vivo (ultimos 600 puntos)
+        # Buffers rapidos para graficas en vivo
         self.live_t: deque = deque(maxlen=600)
         self.live_x: deque = deque(maxlen=600)
         self.live_y: deque = deque(maxlen=600)
         self.live_z: deque = deque(maxlen=600)
 
-        # Registro de eventos del sistema
         self.events: deque = deque(maxlen=40)
         self.last_saved_files: List[str] = []
         self._last_diag_line: str = ""
 
-        # Cache ligera para FFT en vivo
         self._last_fft_compute: float = 0.0
         self._cached_fft: Dict[str, object] = {
-            "freqs": [],
-            "mag_x": [],
-            "mag_y": [],
-            "mag_z": [],
-            "dom_x": 0.0,
-            "dom_y": 0.0,
-            "dom_z": 0.0,
+            "freqs": [], "mag_x": [], "mag_y": [], "mag_z": [],
+            "dom_x": 0.0, "dom_y": 0.0, "dom_z": 0.0,
         }
-        self._log("Sistema listo (compensacion de gravedad automatica activa).", "info")
+        self._log("Sistema listo (Wi-Fi, USB y auto-perfilado armonico activos).", "info")
 
     def _log(self, msg: str, level: str = "info") -> None:
         ts = dt.datetime.now().strftime("%H:%M:%S")
@@ -371,6 +549,34 @@ class VibrationMonitor:
             {"device": p.device, "description": p.description or p.device}
             for p in serial.tools.list_ports.comports()
         ]
+
+    def discover_wifi_devices(self, timeout_s: float = 2.5) -> List[Dict[str, object]]:
+        """Escucha beacons UDP (puerto 4210) enviados por ESP32 en la red local."""
+        found: Dict[str, Dict[str, object]] = {}
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(("", UDP_BEACON_PORT))
+            sock.settimeout(0.25)
+            deadline = time.monotonic() + timeout_s
+            while time.monotonic() < deadline:
+                try:
+                    data, addr = sock.recvfrom(256)
+                except socket.timeout:
+                    continue
+                text = data.decode("ascii", errors="ignore").strip()
+                # Formato: MOTOR_ESP32,<IP>,<PUERTO>,<MPU_OK>
+                if text.startswith("MOTOR_ESP32,"):
+                    parts = text.split(",")
+                    ip = parts[1] if len(parts) >= 2 and parts[1] != "0.0.0.0" else addr[0]
+                    port = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else DEFAULT_WIFI_PORT
+                    mpu_ok = (parts[3] == "1") if len(parts) >= 4 else True
+                    found[ip] = {"ip": ip, "port": port, "mpu_ok": mpu_ok}
+        except OSError:
+            pass
+        finally:
+            sock.close()
+        return list(found.values())
 
     def connect_serial(self, port: str, baudrate: int = 460800) -> Tuple[bool, str]:
         self.disconnect()
@@ -390,17 +596,50 @@ class VibrationMonitor:
             self.mode = "real"
             self.mpu_ok = True
             self.capturing = False
+            self._last_diag_line = ""
             self.stop_event.clear()
-            self._log(f"Conectado a ESP32 en {port} ({baudrate} baudios).", "ok")
+            self._log(f"Conectado a ESP32 por USB en {port} ({baudrate} baudios).", "ok")
 
         self.worker_thread = threading.Thread(target=self._serial_loop, daemon=True)
         self.worker_thread.start()
 
-        # Probar los 3 colores del LED RGB (Rojo -> Verde -> Azul) al conectar
-        self._send_serial_cmd("LEDTEST")
-        self._send_serial_cmd("PING")
+        self._send_cmd("LEDTEST")
+        self._send_cmd("PING")
         self._sync_thresholds_to_esp()
-        return True, f"Conectado en {port}"
+        return True, f"Conectado por USB en {port}"
+
+    def connect_wifi(self, host: str, port: int = DEFAULT_WIFI_PORT) -> Tuple[bool, str]:
+        self.disconnect()
+        host = host.strip()
+        if not host:
+            return False, "Ingresa la direccion IP del ESP32 (ej. 192.168.1.45 o 192.168.4.1)."
+
+        try:
+            sock = socket.create_connection((host, port), timeout=4.0)
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            sock.settimeout(0.25)
+        except Exception as exc:
+            with self.lock:
+                self._log(f"No se pudo conectar por Wi-Fi a {host}:{port}: {exc}", "error")
+            return False, f"No se pudo conectar por Wi-Fi a {host}:{port}: {exc}"
+
+        with self.lock:
+            self.tcp_sock = sock
+            self.port = f"{host}:{port}"
+            self.mode = "wifi"
+            self.mpu_ok = True
+            self.capturing = False
+            self._last_diag_line = ""
+            self.stop_event.clear()
+            self._log(f"Conectado a ESP32 por Wi-Fi en {host}:{port}.", "ok")
+
+        self.worker_thread = threading.Thread(target=self._wifi_loop, daemon=True)
+        self.worker_thread.start()
+
+        self._send_cmd("LEDTEST")
+        self._send_cmd("PING")
+        self._sync_thresholds_to_esp()
+        return True, f"Conectado por Wi-Fi en {host}:{port}"
 
     def start_simulation(self) -> Tuple[bool, str]:
         self.disconnect()
@@ -421,7 +660,9 @@ class VibrationMonitor:
         self.stop_event.set()
         with self.lock:
             ser = self.ser
+            sock = self.tcp_sock
             self.ser = None
+            self.tcp_sock = None
             was_connected = self.mode != "disconnected"
         if ser is not None:
             try:
@@ -429,34 +670,52 @@ class VibrationMonitor:
                 ser.close()
             except Exception:
                 pass
+        if sock is not None:
+            try:
+                sock.sendall(b"STOP\n")
+                sock.close()
+            except Exception:
+                pass
         if self.worker_thread is not None and self.worker_thread.is_alive():
-            self.worker_thread.join(timeout=1.0)
+            self.worker_thread.join(timeout=1.2)
         with self.lock:
             self.mode = "disconnected"
             self.port = ""
             self.capturing = False
+            self.profiling = False
+            self.profiling_progress = 0
             self.mpu_ok = False
             if was_connected:
                 self._log("Desconectado.", "info")
 
-    def _send_serial_cmd(self, cmd: str) -> bool:
+    def _send_cmd(self, cmd: str) -> bool:
         with self.lock:
             ser = self.ser
+            sock = self.tcp_sock
             mode = self.mode
-        if mode != "real" or ser is None:
-            return False
-        try:
-            ser.write(f"{cmd}\n".encode("ascii"))
-            return True
-        except Exception as exc:
-            with self.lock:
-                self._log(f"Error enviando comando '{cmd}': {exc}", "error")
-            return False
+        payload = f"{cmd}\n".encode("ascii")
+        if mode == "real" and ser is not None:
+            try:
+                ser.write(payload)
+                return True
+            except Exception as exc:
+                with self.lock:
+                    self._log(f"Error USB enviando '{cmd}': {exc}", "error")
+                return False
+        if mode == "wifi" and sock is not None:
+            try:
+                sock.sendall(payload)
+                return True
+            except Exception as exc:
+                with self.lock:
+                    self._log(f"Error Wi-Fi enviando '{cmd}': {exc}", "error")
+                return False
+        return False
 
     def _sync_thresholds_to_esp(self) -> None:
         with self.lock:
             cmd = f"TH,{self.umbral_alerta:.2f},{self.umbral_peligro:.2f},{self.umbral_reposo:.2f}"
-        self._send_serial_cmd(cmd)
+        self._send_cmd(cmd)
 
     def _reset_session_buffers_locked(self) -> None:
         self.session_wall = array.array("d")
@@ -472,16 +731,16 @@ class VibrationMonitor:
     def start_capture(self) -> Tuple[bool, str]:
         with self.lock:
             if self.mode == "disconnected":
-                return False, "Primero conecta la ESP32 o activa el Modo Simulacion."
+                return False, "Primero conecta el ESP32 (por Wi-Fi o USB) o activa el Modo Simulacion."
             self._reset_session_buffers_locked()
             self.last_data_wall_time = time.monotonic()
             self.capturing = True
             mode = self.mode
             self._log("Captura iniciada (gravedad compensada automaticamente).", "ok")
 
-        if mode == "real":
+        if mode in ("real", "wifi"):
             self._sync_thresholds_to_esp()
-            self._send_serial_cmd("START")
+            self._send_cmd("START")
         return True, "Captura iniciada"
 
     def stop_capture(self) -> Tuple[bool, str]:
@@ -490,8 +749,8 @@ class VibrationMonitor:
             self.capturing = False
             n = len(self.session_t)
             self._log(f"Captura detenida ({n} muestras registradas).", "info")
-        if mode == "real":
-            self._send_serial_cmd("STOP")
+        if mode in ("real", "wifi"):
+            self._send_cmd("STOP")
         return True, "Captura detenida"
 
     def clear_session(self) -> Tuple[bool, str]:
@@ -513,7 +772,7 @@ class VibrationMonitor:
             with self.lock:
                 self._log("Prueba LED RGB (simulador): Rojo -> Verde -> Azul.", "info")
             return True, "Prueba LED simulada"
-        ok = self._send_serial_cmd("LEDTEST")
+        ok = self._send_cmd("LEDTEST")
         if ok:
             with self.lock:
                 self._log("Enviada prueba visual LED RGB (Rojo -> Verde -> Azul).", "info")
@@ -534,8 +793,115 @@ class VibrationMonitor:
         self._sync_thresholds_to_esp()
         return True, "Umbrales actualizados"
 
+    def run_auto_profile(self, duration_s: float = 5.0, from_current: bool = False) -> Tuple[bool, Dict[str, object]]:
+        """
+        Perfilado armonico automatico del motor conectado.
+        - Si from_current=True: analiza los datos ya capturados en la sesion actual.
+        - Si from_current=False: captura durante `duration_s` segundos en segundo plano
+          y luego aplica automaticamente los umbrales calculados por armonicos.
+        """
+        with self.lock:
+            if self.profiling:
+                return False, {"error": "Ya hay un perfilado armonico en curso."}
+            mode = self.mode
+            if from_current:
+                n = len(self.session_t)
+                if n < 128:
+                    return False, {"error": "No hay suficientes muestras en la sesion actual (captura al menos 1 s)."}
+                # Usar hasta las ultimas 4096 muestras activas
+                start_i = max(0, n - 4096)
+                ts = list(self.session_t[start_i:])
+                xs = list(self.session_x[start_i:])
+                ys = list(self.session_y[start_i:])
+                zs = list(self.session_z[start_i:])
+
+        if from_current:
+            ok, result = profile_motor_harmonics(ts, xs, ys, zs)
+            if not ok:
+                return False, result
+            th = result["umbrales"]
+            with self.lock:
+                self.motor_profile = result
+                self.umbral_reposo = float(th["reposo"])
+                self.umbral_alerta = float(th["alerta"])
+                self.umbral_peligro = float(th["peligro"])
+                self._log(
+                    f"Motor caracterizado (f1={result['frecuencia_fundamental_hz']} Hz, THD={result['thd_pct']}%). "
+                    f"Umbrales auto-ajustados: Reposo={th['reposo']}, Alerta={th['alerta']}, Peligro={th['peligro']} m/s².",
+                    "ok",
+                )
+            self._sync_thresholds_to_esp()
+            return True, {"profile": result, "message": "Motor caracterizado y umbrales actualizados."}
+
+        if mode == "disconnected":
+            return False, {"error": "Primero conecta el ESP32 (Wi-Fi o USB) o activa el Modo Simulacion."}
+
+        duration_s = max(2.0, min(15.0, duration_s))
+
+        def _worker() -> None:
+            with self.lock:
+                was_capturing = self.capturing
+                self.profiling = True
+                self.profiling_progress = 0
+                start_offset = len(self.session_t)
+                self._log(f"Auto-perfilando motor por armonicos ({duration_s:.0f} s)... Mantenlo encendido normal.", "info")
+
+            if not was_capturing:
+                ok_start, _ = self.start_capture()
+                if not ok_start:
+                    with self.lock:
+                        self.profiling = False
+                    return
+                start_offset = 0
+
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < duration_s:
+                if self.stop_event.is_set():
+                    with self.lock:
+                        self.profiling = False
+                        self.profiling_progress = 0
+                    return
+                pct = int(min(99, ((time.monotonic() - t0) / duration_s) * 100))
+                with self.lock:
+                    self.profiling_progress = pct
+                time.sleep(0.1)
+
+            with self.lock:
+                ts = list(self.session_t[start_offset:])
+                xs = list(self.session_x[start_offset:])
+                ys = list(self.session_y[start_offset:])
+                zs = list(self.session_z[start_offset:])
+
+            if not was_capturing:
+                self.stop_capture()
+
+            ok, result = profile_motor_harmonics(ts, xs, ys, zs)
+            with self.lock:
+                self.profiling = False
+                self.profiling_progress = 100 if ok else 0
+                if ok:
+                    th = result["umbrales"]
+                    self.motor_profile = result
+                    self.umbral_reposo = float(th["reposo"])
+                    self.umbral_alerta = float(th["alerta"])
+                    self.umbral_peligro = float(th["peligro"])
+                    self._log(
+                        f"Perfilado completado: f1={result['frecuencia_fundamental_hz']} Hz, "
+                        f"THD={result['thd_pct']}%, CF={result['factor_cresta']}. "
+                        f"Umbrales nuevos -> Reposo:{th['reposo']} | Alerta:{th['alerta']} | Peligro:{th['peligro']} m/s².",
+                        "ok",
+                    )
+                else:
+                    self._log(f"Error en perfilado armonico: {result.get('error', 'sin datos')}", "error")
+
+            if ok:
+                self._sync_thresholds_to_esp()
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return True, {"message": f"Perfilado armonico iniciado ({duration_s:.0f} s)..."}
+
     def set_sim_scenario(self, scenario: str) -> Tuple[bool, str]:
-        valid = {"normal", "alerta", "peligro", "apagado", "mpu_error"}
+        valid = {"normal", "motor_grande", "alerta", "peligro", "apagado", "mpu_error"}
         if scenario not in valid:
             return False, "Escenario invalido."
         with self.lock:
@@ -594,14 +960,55 @@ class VibrationMonitor:
             if raw_line:
                 line = raw_line.decode("ascii", errors="ignore").strip()
                 if line:
-                    self._process_serial_line(line)
+                    self._process_device_line(line)
 
             now = time.monotonic()
             if not capturing and (now - last_ping) >= 2.0:
                 last_ping = now
-                self._send_serial_cmd("PING")
+                self._send_cmd("PING")
 
-    def _process_serial_line(self, line: str) -> None:
+    def _wifi_loop(self) -> None:
+        last_ping = time.monotonic()
+        recv_buf = ""
+        while not self.stop_event.is_set():
+            with self.lock:
+                sock = self.tcp_sock
+                capturing = self.capturing
+            if sock is None:
+                break
+
+            try:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    with self.lock:
+                        self._log("El ESP32 cerro la conexion Wi-Fi.", "error")
+                        self.mode = "disconnected"
+                        self.capturing = False
+                        self.mpu_ok = False
+                    break
+                recv_buf += chunk.decode("ascii", errors="ignore")
+                while "\n" in recv_buf:
+                    line, recv_buf = recv_buf.split("\n", 1)
+                    line = line.strip()
+                    if line:
+                        self._process_device_line(line)
+            except socket.timeout:
+                pass
+            except Exception as exc:
+                if not self.stop_event.is_set():
+                    with self.lock:
+                        self._log(f"Se perdio la conexion Wi-Fi con el ESP32: {exc}", "error")
+                        self.mode = "disconnected"
+                        self.capturing = False
+                        self.mpu_ok = False
+                break
+
+            now = time.monotonic()
+            if not capturing and (now - last_ping) >= 2.0:
+                last_ping = now
+                self._send_cmd("PING")
+
+    def _process_device_line(self, line: str) -> None:
         if line.startswith("D,"):
             parts = line.split(",")
             if len(parts) == 5:
@@ -627,6 +1034,10 @@ class VibrationMonitor:
                 self.mpu_ok = True
             elif line.startswith("INFO,LEDTEST_OK"):
                 self._log("Prueba visual de LED RGB completada (Rojo -> Verde -> Azul).", "ok")
+            elif line.startswith("INFO,WIFI_IP,"):
+                self._log(f"ESP32 conectado a Wi-Fi con IP: {line.split(',', 2)[2]}", "ok")
+            elif line.startswith("INFO,WIFI_AP,"):
+                self._log(f"ESP32 en modo Punto de Acceso: {line}", "info")
             elif line.startswith("DIAG,"):
                 if line != self._last_diag_line:
                     self._last_diag_line = line
@@ -640,7 +1051,6 @@ class VibrationMonitor:
                         self._log("ESP32 reporta: MPU desconectado.", "error")
 
     def _sim_loop(self) -> None:
-        """Genera vibraciones realistas de un motor AC 60 Hz + armonicos (120, 180 Hz)."""
         fs = 250.0
         dt_step = 1.0 / fs
         t_sim = 0.0
@@ -658,14 +1068,25 @@ class VibrationMonitor:
                     az = random.gauss(0.0, 0.04)
                 elif scenario == "normal":
                     ax = (2.4 * math.sin(2 * math.pi * 60.0 * t_sim)
-                          + 0.6 * math.sin(2 * math.pi * 120.0 * t_sim)
-                          + random.gauss(0.0, 0.15))
+                          + 0.55 * math.sin(2 * math.pi * 120.0 * t_sim)
+                          + random.gauss(0.0, 0.14))
                     ay = (1.8 * math.sin(2 * math.pi * 60.0 * t_sim + 0.7)
                           + 0.4 * math.sin(2 * math.pi * 120.0 * t_sim)
-                          + random.gauss(0.0, 0.15))
+                          + random.gauss(0.0, 0.14))
                     az = (1.2 * math.sin(2 * math.pi * 120.0 * t_sim + 0.3)
                           + 0.3 * math.sin(2 * math.pi * 60.0 * t_sim)
                           + random.gauss(0.0, 0.12))
+                elif scenario == "motor_grande":
+                    # Motor industrial diferente (50 Hz fundamental + armonicos 100/150 Hz mas fuertes)
+                    ax = (7.2 * math.sin(2 * math.pi * 50.0 * t_sim)
+                          + 1.9 * math.sin(2 * math.pi * 100.0 * t_sim)
+                          + 0.8 * math.sin(2 * math.pi * 150.0 * t_sim)
+                          + random.gauss(0.0, 0.25))
+                    ay = (5.6 * math.sin(2 * math.pi * 50.0 * t_sim + 0.6)
+                          + 1.4 * math.sin(2 * math.pi * 100.0 * t_sim)
+                          + random.gauss(0.0, 0.22))
+                    az = (4.0 * math.sin(2 * math.pi * 100.0 * t_sim)
+                          + random.gauss(0.0, 0.20))
                 elif scenario == "alerta":
                     ax = (6.8 * math.sin(2 * math.pi * 60.0 * t_sim)
                           + 2.1 * math.sin(2 * math.pi * 120.0 * t_sim)
@@ -707,12 +1128,6 @@ class VibrationMonitor:
         start_time: str = "",
         end_time: str = "",
     ) -> Tuple[bool, Dict[str, object]]:
-        """
-        export_mode:
-          - 'resumen'  -> solo CSV con las 8 columnas de resumen por eje
-          - 'completo' -> solo CSV con todas las muestras del rango seleccionado
-          - 'ambos'    -> genera ambos archivos CSV
-        """
         if export_mode not in ("resumen", "completo", "ambos"):
             return False, {"error": "Modo de exportacion invalido (usa resumen, completo o ambos)."}
 
@@ -729,10 +1144,8 @@ class VibrationMonitor:
                 t_end = parse_hms_to_epoch(end_time, first_wall)
                 if t_start is None or t_end is None:
                     return False, {"error": "Formato de hora invalido. Usa HH:MM:SS (ej. 15:30:00)."}
-                # Soporte si una sesion cruza medianoche
                 if t_end < t_start:
                     t_end += 86400.0
-                # Incluir el segundo completo del limite superior (ej. 15:45:00 -> hasta 15:45:00.999)
                 t_end_inclusive = t_end + 0.999
 
                 idx_start = bisect.bisect_left(self.session_wall, t_start)
@@ -753,7 +1166,6 @@ class VibrationMonitor:
                 idx_end = n_total
                 range_tag = ""
 
-            # Copiar unicamente el tramo seleccionado (eficiente para sesiones largas)
             wall_slice = self.session_wall[idx_start:idx_end]
             t_slice = self.session_t[idx_start:idx_end]
             x_slice = self.session_x[idx_start:idx_end]
@@ -835,6 +1247,9 @@ class VibrationMonitor:
             port = self.port
             mpu_ok = self.mpu_ok
             capturing = self.capturing
+            profiling = self.profiling
+            profiling_progress = self.profiling_progress
+            motor_profile = self.motor_profile
             last_data_wall = self.last_data_wall_time
             umbral_reposo = self.umbral_reposo
             umbral_alerta = self.umbral_alerta
@@ -861,21 +1276,18 @@ class VibrationMonitor:
             events = list(self.events)[-15:]
             last_saved = list(self.last_saved_files)
 
-        # Deteccion de timeout de datos si estamos capturando
         data_timeout = False
         if capturing and mode != "disconnected":
             if (now - last_data_wall) > 1.8:
                 data_timeout = True
                 mpu_ok = False
 
-        # Tasa de muestreo real estimada
         fs_hz = 0.0
         if len(lt) >= 20:
             span = lt[-1] - lt[0]
             if span > 0.01:
                 fs_hz = round((len(lt) - 1) / span, 1)
 
-        # Evaluar ventana reciente (ultimos 0.8 s)
         recent_peak_x = 0.0
         recent_peak_y = 0.0
         recent_peak_z = 0.0
@@ -941,7 +1353,6 @@ class VibrationMonitor:
                 else:
                     peak_status = "SEGURO"
 
-        # Actualizar FFT en vivo cada ~250 ms
         if len(lt) >= 64 and (now - self._last_fft_compute) >= 0.25:
             self._last_fft_compute = now
             fx, mx, dx = compute_fft_spectrum(lt, lx, max_n=512)
@@ -970,6 +1381,9 @@ class VibrationMonitor:
             "port": port,
             "mpu_ok": mpu_ok,
             "capturing": capturing,
+            "profiling": profiling,
+            "profiling_progress": profiling_progress,
+            "motor_profile": motor_profile,
             "motor_status": motor_status,
             "peak_status": peak_status,
             "sim_scenario": sim_scenario,
@@ -1060,6 +1474,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json({"ports": MONITOR.list_ports()})
             return
 
+        if path == "/api/discover_wifi":
+            devices = MONITOR.discover_wifi_devices(timeout_s=2.5)
+            self._send_json({"devices": devices})
+            return
+
         if path == "/api/state":
             self._send_json(MONITOR.get_state_snapshot())
             return
@@ -1095,6 +1514,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             mode = str(body.get("mode", "real"))
             if mode == "sim":
                 ok, msg = MONITOR.start_simulation()
+            elif mode == "wifi":
+                host = str(body.get("host", "")).strip()
+                port = int(body.get("port", DEFAULT_WIFI_PORT))
+                ok, msg = MONITOR.connect_wifi(host, port)
             else:
                 port = str(body.get("port", "")).strip()
                 baud = int(body.get("baudrate", 460800))
@@ -1128,6 +1551,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/led_test":
             ok, msg = MONITOR.trigger_led_test()
             self._send_json({"ok": ok, "message": msg}, 200 if ok else 400)
+            return
+
+        if path == "/api/auto_profile":
+            duration_s = float(body.get("duration_s", 5.0))
+            from_current = bool(body.get("from_current", False))
+            ok, payload = MONITOR.run_auto_profile(duration_s=duration_s, from_current=from_current)
+            self._send_json({"ok": ok, **payload}, 200 if ok else 400)
             return
 
         if path == "/api/thresholds":
@@ -1173,7 +1603,7 @@ def main() -> None:
     server = ThreadingHTTPServer((host, port), DashboardHandler)
     url = f"http://{host}:{port}"
     print("============================================================")
-    print("  Monitor de Vibraciones de Motor AC (ESP32 + MPU6050)")
+    print("  Monitor de Vibraciones de Motor AC (ESP32 Wi-Fi / USB)")
     print(f"  Dashboard activo en: {url}")
     print(f"  Carpeta de CSVs:     {SESSIONS_DIR}")
     print("  Presiona Ctrl+C para detener el servidor.")

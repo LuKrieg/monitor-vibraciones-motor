@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Monitor de Vibraciones — Motor AC (ESP32 + MPU6050)</title>
+  <title>Monitor de Vibraciones — Motor AC (ESP32 Wi-Fi + MPU6050)</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <style>
     :root {
@@ -17,6 +17,7 @@
       --warn: #f59e0b;
       --danger: #ef4444;
       --info: #38bdf8;
+      --purple: #a78bfa;
       --axis-x: #38bdf8;
       --axis-y: #a78bfa;
       --axis-z: #34d399;
@@ -32,7 +33,7 @@
     }
 
     .container {
-      max-width: 1420px;
+      max-width: 1440px;
       margin: 0 auto;
       padding: 18px 20px 40px;
     }
@@ -53,27 +54,11 @@
       align-items: center;
       gap: 12px;
     }
-    .logo-icon {
-      width: 38px;
-      height: 38px;
-      flex-shrink: 0;
-    }
-    header h1 {
-      margin: 0;
-      font-size: 1.32rem;
-      letter-spacing: 0.2px;
-    }
-    header .subtitle {
-      color: var(--muted);
-      font-size: 0.84rem;
-    }
+    .logo-icon { width: 38px; height: 38px; flex-shrink: 0; }
+    header h1 { margin: 0; font-size: 1.32rem; letter-spacing: 0.2px; }
+    header .subtitle { color: var(--muted); font-size: 0.84rem; }
 
-    .badges {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      align-items: center;
-    }
+    .badges { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 
     .badge {
       display: inline-flex;
@@ -86,12 +71,7 @@
       background: var(--panel-2);
       border: 1px solid var(--border);
     }
-    .badge .dot {
-      width: 9px;
-      height: 9px;
-      border-radius: 50%;
-      background: var(--muted);
-    }
+    .badge .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
     .badge.ok { border-color: rgba(34,197,94,0.5); color: #86efac; }
     .badge.ok .dot { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
     .badge.warn { border-color: rgba(245,158,11,0.5); color: #fcd34d; }
@@ -106,12 +86,7 @@
       50% { box-shadow: 0 0 0 6px rgba(239,68,68,0); }
     }
 
-    #alertsArea {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      margin-bottom: 14px;
-    }
+    #alertsArea { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
     .alert-box {
       padding: 12px 16px;
       border-radius: 10px;
@@ -120,45 +95,33 @@
       flex-direction: column;
       gap: 2px;
     }
-    .alert-box.danger {
-      background: rgba(239,68,68,0.14);
-      border-color: var(--danger);
-      color: #fecaca;
-    }
-    .alert-box.warning {
-      background: rgba(245,158,11,0.14);
-      border-color: var(--warn);
-      color: #fde68a;
-    }
+    .alert-box.danger { background: rgba(239,68,68,0.14); border-color: var(--danger); color: #fecaca; }
+    .alert-box.warning { background: rgba(245,158,11,0.14); border-color: var(--warn); color: #fde68a; }
     .alert-box strong { font-size: 0.96rem; }
     .alert-box span { font-size: 0.85rem; opacity: 0.92; }
 
     .grid-controls {
       display: grid;
-      grid-template-columns: 1fr 1.45fr 1fr;
+      grid-template-columns: 1.05fr 1.35fr 1.15fr;
       gap: 14px;
       margin-bottom: 16px;
     }
-    @media (max-width: 1120px) {
-      .grid-controls { grid-template-columns: 1fr; }
-    }
+    @media (max-width: 1180px) { .grid-controls { grid-template-columns: 1fr; } }
+
     .grid-charts {
       display: grid;
       grid-template-columns: 1.55fr 1fr;
       gap: 14px;
       margin-bottom: 16px;
     }
-    @media (max-width: 1020px) {
-      .grid-charts { grid-template-columns: 1fr; }
-    }
+    @media (max-width: 1020px) { .grid-charts { grid-template-columns: 1fr; } }
+
     .grid-bottom {
       display: grid;
       grid-template-columns: 1.5fr 1fr;
       gap: 14px;
     }
-    @media (max-width: 1020px) {
-      .grid-bottom { grid-template-columns: 1fr; }
-    }
+    @media (max-width: 1020px) { .grid-bottom { grid-template-columns: 1fr; } }
 
     .card {
       background: var(--panel);
@@ -177,17 +140,11 @@
       gap: 8px;
     }
 
-    .row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      align-items: center;
-      margin-bottom: 8px;
-    }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
     .row:last-child { margin-bottom: 0; }
 
     label {
-      font-size: 0.79rem;
+      font-size: 0.78rem;
       color: var(--muted);
       display: flex;
       flex-direction: column;
@@ -200,24 +157,19 @@
       border: 1px solid var(--border);
       border-radius: 7px;
       padding: 7px 10px;
-      font-size: 0.85rem;
+      font-size: 0.84rem;
       outline: none;
     }
-    input:focus, select:focus {
-      border-color: var(--info);
-    }
-    input:disabled {
-      opacity: 0.45;
-      cursor: not-allowed;
-    }
+    input:focus, select:focus { border-color: var(--info); }
+    input:disabled { opacity: 0.45; cursor: not-allowed; }
 
     button {
       background: var(--panel-2);
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 7px;
-      padding: 8px 12px;
-      font-size: 0.83rem;
+      padding: 7px 12px;
+      font-size: 0.82rem;
       font-weight: 600;
       cursor: pointer;
       transition: background 0.15s, border-color 0.15s, transform 0.08s;
@@ -226,6 +178,8 @@
     button:active { transform: translateY(1px); }
     button.primary { background: #0284c7; border-color: #0ea5e9; }
     button.primary:hover { background: #0369a1; }
+    button.purple { background: #6d28d9; border-color: #8b5cf6; }
+    button.purple:hover { background: #5b21b6; }
     button.success { background: #15803d; border-color: #22c55e; }
     button.success:hover { background: #166534; }
     button.danger { background: #b91c1c; border-color: #ef4444; }
@@ -234,17 +188,72 @@
     button.warn:hover { background: #92400e; }
     button:disabled { opacity: 0.45; cursor: not-allowed; }
 
-    .range-box {
+    /* Tabs Wi-Fi / USB */
+    .conn-tabs {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+    .conn-tab {
+      flex: 1;
+      text-align: center;
+      padding: 6px 8px;
+      border-radius: 7px;
+      background: #0d1526;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 0.8rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .conn-tab.active {
+      background: rgba(56,189,248,0.16);
+      border-color: var(--info);
+      color: #e0f2fe;
+    }
+    .tab-pane { display: none; }
+    .tab-pane.active { display: block; }
+
+    .range-box, .profile-box {
       background: #0d1526;
       border: 1px solid #243247;
       border-radius: 8px;
       padding: 9px 11px;
       margin-bottom: 8px;
     }
-    .range-info {
-      font-size: 0.76rem;
-      color: var(--info);
+    .range-info { font-size: 0.76rem; color: var(--info); font-family: monospace; }
+
+    .progress-wrap {
+      display: none;
+      width: 100%;
+      height: 8px;
+      background: #1e293b;
+      border-radius: 999px;
+      overflow: hidden;
+      margin: 6px 0;
+    }
+    .progress-wrap.visible { display: block; }
+    .progress-bar {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #38bdf8, #a78bfa);
+      transition: width 0.15s;
+    }
+
+    .harmonic-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 6px;
+    }
+    .chip {
+      background: #172338;
+      border: 1px solid #2b3f5e;
+      border-radius: 6px;
+      padding: 3px 7px;
+      font-size: 0.74rem;
       font-family: monospace;
+      color: #cbd5e1;
     }
 
     .kpi-strip {
@@ -273,26 +282,12 @@
     }
     canvas { width: 100%; height: 100%; display: block; }
 
-    .legend {
-      display: flex;
-      gap: 12px;
-      font-size: 0.78rem;
-      color: var(--muted);
-    }
+    .legend { display: flex; gap: 12px; font-size: 0.78rem; color: var(--muted); }
     .legend span { display: inline-flex; align-items: center; gap: 5px; }
     .legend i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
 
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 0.82rem;
-    }
-    th, td {
-      padding: 8px 9px;
-      border-bottom: 1px solid #1e293b;
-      text-align: right;
-      white-space: nowrap;
-    }
+    table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+    th, td { padding: 8px 9px; border-bottom: 1px solid #1e293b; text-align: right; white-space: nowrap; }
     th:first-child, td:first-child { text-align: left; font-weight: 700; }
     th { color: var(--muted); font-weight: 600; font-size: 0.76rem; }
     .table-scroll { overflow-x: auto; }
@@ -315,12 +310,7 @@
       border-radius: 7px;
       border: 1px solid #273549;
     }
-    .session-item a {
-      color: var(--info);
-      text-decoration: none;
-      font-weight: 600;
-      font-size: 0.8rem;
-    }
+    .session-item a { color: var(--info); text-decoration: none; font-weight: 600; font-size: 0.8rem; }
     .session-item a:hover { text-decoration: underline; }
     .event-line {
       padding: 5px 8px;
@@ -366,7 +356,7 @@
         <img class="logo-icon" src="/favicon.svg" alt="Icono Monitor de Vibraciones" />
         <div>
           <h1>Monitor de Vibraciones y Aceleración — Motor AC</h1>
-          <div class="subtitle">ESP32 + MPU6050 · Compensación automática de gravedad · Análisis FFT y exportación CSV por rango</div>
+          <div class="subtitle">ESP32 Wi-Fi / USB + MPU6050 · Auto-perfilado por armónicos (Señales y Sistemas) · Exportación CSV por rango</div>
         </div>
       </div>
       <div class="badges">
@@ -381,38 +371,64 @@
 
     <!-- Panel de Controles -->
     <div class="grid-controls">
-      <!-- 1. Conexion -->
+      <!-- 1. Conexion Wi-Fi / USB -->
       <div class="card">
         <h2>1. Conexión con ESP32</h2>
-        <div class="row">
-          <select id="portSelect" style="flex: 1; min-width: 130px;">
-            <option value="">Buscando puertos COM...</option>
-          </select>
-          <button onclick="refreshPorts()" title="Actualizar puertos">↻</button>
-          <button id="btnConnect" class="primary" onclick="connectReal()">Conectar</button>
-          <button id="btnDisconnect" onclick="disconnect()" disabled>Desconectar</button>
+
+        <div class="conn-tabs">
+          <div id="tabBtnWifi" class="conn-tab active" onclick="switchConnTab('wifi')">📶 Wi-Fi (Sin cable)</div>
+          <div id="tabBtnUsb" class="conn-tab" onclick="switchConnTab('usb')">🔌 USB (Serial)</div>
         </div>
-        <div class="row">
-          <button class="warn" onclick="connectSim()" style="flex: 1;">
-            Probar en Modo Simulación
-          </button>
+
+        <!-- Panel Wi-Fi -->
+        <div id="paneWifi" class="tab-pane active">
+          <div class="row">
+            <input id="wifiHost" type="text" value="192.168.4.1" placeholder="IP ESP32 (ej. 192.168.1.45)" style="flex:1; min-width:130px;" />
+            <button id="btnDiscover" onclick="discoverWifi()" title="Buscar ESP32 en la red Wi-Fi">🔍 Buscar</button>
+          </div>
+          <div class="row">
+            <button class="primary" onclick="connectWifi()" style="flex:1;">Conectar Wi-Fi</button>
+            <button id="btnDisconnectWifi" onclick="disconnect()" disabled>Desconectar</button>
+          </div>
+          <div id="wifiFoundHint" style="font-size:0.74rem; color:var(--muted); margin-bottom:6px;">
+            AP propio del ESP32: red <b>MonitorMotorAC</b> (IP <code>192.168.4.1</code>) o IP de tu router.
+          </div>
+        </div>
+
+        <!-- Panel USB -->
+        <div id="paneUsb" class="tab-pane">
+          <div class="row">
+            <select id="portSelect" style="flex: 1; min-width: 130px;">
+              <option value="">Buscando puertos COM...</option>
+            </select>
+            <button onclick="refreshPorts()" title="Actualizar puertos">↻</button>
+          </div>
+          <div class="row">
+            <button class="primary" onclick="connectReal()" style="flex:1;">Conectar USB</button>
+            <button id="btnDisconnectUsb" onclick="disconnect()" disabled>Desconectar</button>
+          </div>
+        </div>
+
+        <div class="row" style="margin-top:4px;">
+          <button class="warn" onclick="connectSim()" style="flex: 1;">Probar en Modo Simulación</button>
           <button id="btnLedTest" onclick="sendAction('/api/led_test')" disabled title="Enciende Rojo, Verde y Azul">
             💡 Probar LED
           </button>
         </div>
         <div class="row" style="margin-top:6px;">
-          <span style="font-size:0.75rem; color:var(--muted);">
+          <span style="font-size:0.74rem; color:var(--muted);">
             <strong style="color:#38bdf8;">● Azul:</strong> Todo bien ·
             <strong style="color:#22c55e;">● Verde:</strong> Alerta ·
             <strong style="color:#ef4444;">● Rojo:</strong> MPU desc. / Motor OFF / Pico alto
           </span>
         </div>
         <div id="simBar" class="sim-bar">
-          <span style="font-size:0.78rem; color:var(--muted);">Probar estados:</span>
-          <button onclick="setSim('normal')">Normal 60Hz</button>
-          <button onclick="setSim('alerta')">Picos Alerta</button>
-          <button class="danger" onclick="setSim('peligro')">Picos Peligro</button>
-          <button onclick="setSim('apagado')">Motor Apagado</button>
+          <span style="font-size:0.76rem; color:var(--muted);">Simular:</span>
+          <button onclick="setSim('normal')">Motor 60Hz</button>
+          <button onclick="setSim('motor_grande')">Motor Grande 50Hz</button>
+          <button onclick="setSim('alerta')">Alerta</button>
+          <button class="danger" onclick="setSim('peligro')">Peligro</button>
+          <button onclick="setSim('apagado')">Motor OFF</button>
           <button class="danger" onclick="setSim('mpu_error')">MPU desconectado</button>
         </div>
       </div>
@@ -430,11 +446,11 @@
         </div>
 
         <div class="row">
-          <label style="flex: 1; min-width: 165px;">
+          <label style="flex: 1; min-width: 155px;">
             Nombre de la sesión (único por fecha/hora)
             <input id="sessionName" type="text" value="motor_ac_prueba" placeholder="ej. motor_carga_media" />
           </label>
-          <label style="flex: 1.15; min-width: 210px;">
+          <label style="flex: 1.15; min-width: 205px;">
             ¿Qué archivos guardar en esta descarga?
             <select id="exportMode">
               <option value="resumen">Solo resumen de la sesión (CSV métricas)</option>
@@ -448,7 +464,7 @@
           <div class="row" style="justify-content: space-between; margin-bottom: 6px;">
             <label style="flex-direction: row; align-items: center; gap: 6px; cursor: pointer; color: var(--text);">
               <input id="chkUseRange" type="checkbox" onchange="toggleRangeInputs()" />
-              Seleccionar rango horario específico (ej. de 15:30:00 a 15:45:00)
+              Seleccionar rango horario específico (ej. 15:30:00 a 15:45:00)
             </label>
             <button type="button" onclick="fillCurrentRange()" style="padding: 4px 8px; font-size: 0.74rem;">
               Usar rango actual
@@ -470,26 +486,45 @@
         </div>
       </div>
 
-      <!-- 3. Umbrales -->
+      <!-- 3. Auto-Perfilado Armonico y Umbrales -->
       <div class="card">
-        <h2>3. Umbrales de Seguridad (m/s²)</h2>
+        <h2>3. Auto-ajuste por Armónicos y Umbrales</h2>
+
+        <div class="profile-box">
+          <div class="row" style="margin-bottom: 6px;">
+            <button id="btnAutoProfile" class="purple" onclick="runAutoProfile(false)" disabled style="flex:1;">
+              ⚡ Auto-detectar Motor (5 s)
+            </button>
+            <button id="btnProfileCurrent" onclick="runAutoProfile(true)" disabled title="Calcular usando las muestras ya capturadas">
+              Desde sesión
+            </button>
+          </div>
+          <div id="profileProgressWrap" class="progress-wrap">
+            <div id="profileProgressBar" class="progress-bar"></div>
+          </div>
+          <div id="profileSummary" style="font-size:0.76rem; color:var(--muted);">
+            Al cambiar de motor, enciéndelo normal y pulsa <b>Auto-detectar Motor</b>: calcula automáticamente los umbrales a partir de los armónicos FFT (f1, 2f1..5f1, THD, RMS y piso de ruido).
+          </div>
+          <div id="harmonicChips" class="harmonic-chips"></div>
+        </div>
+
         <div class="row">
           <label style="flex: 1;">
-            Reposo (LED Rojo)
+            Reposo (Rojo)
             <input id="thReposo" type="number" step="0.05" value="0.35" />
           </label>
           <label style="flex: 1;">
-            Alerta (LED Verde)
-            <input id="thAlerta" type="number" step="0.5" value="5.0" />
+            Alerta (Verde)
+            <input id="thAlerta" type="number" step="0.1" value="5.0" />
           </label>
           <label style="flex: 1;">
-            Peligro (LED Rojo)
-            <input id="thPeligro" type="number" step="0.5" value="12.0" />
+            Peligro (Rojo)
+            <input id="thPeligro" type="number" step="0.1" value="12.0" />
           </label>
         </div>
-        <div class="row" style="justify-content: space-between; margin-top: 6px;">
-          <span style="font-size: 0.77rem; color: var(--muted);">Se sincronizan también con el LED RGB del ESP32.</span>
-          <button class="primary" onclick="applyThresholds()">Aplicar</button>
+        <div class="row" style="justify-content: space-between;">
+          <span style="font-size: 0.74rem; color: var(--muted);">Sincronizado automáticamente con el LED RGB del ESP32.</span>
+          <button class="primary" onclick="applyThresholds()" style="padding: 5px 10px; font-size:0.78rem;">Aplicar manual</button>
         </div>
       </div>
     </div>
@@ -595,6 +630,8 @@
   <script>
     let latestState = null;
     let rangeTouchedByUser = false;
+    let lastSyncedThresholds = "";
+    let lastProfileStamp = "";
 
     function showToast(msg, isError = false) {
       const t = document.getElementById("toast");
@@ -602,7 +639,15 @@
       t.style.borderColor = isError ? "var(--danger)" : "var(--info)";
       t.classList.add("show");
       clearTimeout(t._timer);
-      t._timer = setTimeout(() => t.classList.remove("show"), 4000);
+      t._timer = setTimeout(() => t.classList.remove("show"), 4200);
+    }
+
+    function switchConnTab(tab) {
+      document.getElementById("tabBtnWifi").classList.toggle("active", tab === "wifi");
+      document.getElementById("tabBtnUsb").classList.toggle("active", tab === "usb");
+      document.getElementById("paneWifi").classList.toggle("active", tab === "wifi");
+      document.getElementById("paneUsb").classList.toggle("active", tab === "usb");
+      if (tab === "usb") refreshPorts();
     }
 
     async function apiPost(url, body = {}) {
@@ -619,13 +664,45 @@
       return data;
     }
 
+    async function discoverWifi() {
+      const btn = document.getElementById("btnDiscover");
+      btn.disabled = true;
+      btn.textContent = "Buscando...";
+      try {
+        const res = await fetch("/api/discover_wifi");
+        const data = await res.json();
+        const devs = data.devices || [];
+        if (devs.length > 0) {
+          document.getElementById("wifiHost").value = devs[0].ip;
+          document.getElementById("wifiFoundHint").innerHTML =
+            `<span style="color:#86efac;">Encontrado: <b>${devs[0].ip}:${devs[0].port}</b> (MPU ${devs[0].mpu_ok ? "OK" : "desconectado"})</span>`;
+          showToast(`ESP32 encontrado en Wi-Fi: ${devs[0].ip}`);
+        } else {
+          showToast("No se detectó ningún ESP32 por broadcast UDP. Verifica tu Wi-Fi o escribe su IP manualmente.", true);
+        }
+      } catch (e) {
+        showToast("Error buscando en Wi-Fi.", true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "🔍 Buscar";
+      }
+    }
+
+    async function connectWifi() {
+      const host = document.getElementById("wifiHost").value.trim();
+      if (!host) {
+        showToast("Escribe la IP del ESP32 (ej. 192.168.4.1 o 192.168.1.45).", true);
+        return;
+      }
+      const data = await apiPost("/api/connect", { mode: "wifi", host, port: 3333 });
+      if (data) showToast(data.message);
+    }
+
     function toggleRangeInputs() {
       const enabled = document.getElementById("chkUseRange").checked;
       document.getElementById("rangeStart").disabled = !enabled;
       document.getElementById("rangeEnd").disabled = !enabled;
-      if (enabled && !rangeTouchedByUser) {
-        fillCurrentRange(false);
-      }
+      if (enabled && !rangeTouchedByUser) fillCurrentRange(false);
     }
 
     function fillCurrentRange(notify = true) {
@@ -635,9 +712,7 @@
       }
       document.getElementById("rangeStart").value = latestState.session_start_time;
       document.getElementById("rangeEnd").value = latestState.session_end_time;
-      if (notify) {
-        showToast(`Rango rellenado: ${latestState.session_start_time} a ${latestState.session_end_time}`);
-      }
+      if (notify) showToast(`Rango rellenado: ${latestState.session_start_time} a ${latestState.session_end_time}`);
     }
 
     document.getElementById("rangeStart").addEventListener("input", () => { rangeTouchedByUser = true; });
@@ -661,9 +736,7 @@
           }
           if (prev) sel.value = prev;
         }
-      } catch (e) {
-        console.error(e);
-      }
+      } catch (e) { console.error(e); }
     }
 
     async function connectReal() {
@@ -678,7 +751,7 @@
 
     async function connectSim() {
       const data = await apiPost("/api/connect", { mode: "sim" });
-      if (data) showToast("Modo Simulación activado. Pulsa 'Iniciar Captura' para probar.");
+      if (data) showToast("Modo Simulación activado. Pulsa 'Iniciar Captura' o 'Auto-detectar Motor'.");
     }
 
     async function disconnect() {
@@ -687,10 +760,13 @@
     }
 
     async function sendAction(url) {
-      if (url === "/api/start" || url === "/api/clear") {
-        rangeTouchedByUser = false;
-      }
+      if (url === "/api/start" || url === "/api/clear") rangeTouchedByUser = false;
       const data = await apiPost(url);
+      if (data && data.message) showToast(data.message);
+    }
+
+    async function runAutoProfile(fromCurrent) {
+      const data = await apiPost("/api/auto_profile", { duration_s: 5.0, from_current: fromCurrent });
       if (data && data.message) showToast(data.message);
     }
 
@@ -704,7 +780,7 @@
       const alerta = parseFloat(document.getElementById("thAlerta").value);
       const peligro = parseFloat(document.getElementById("thPeligro").value);
       const data = await apiPost("/api/thresholds", { reposo, alerta, peligro });
-      if (data) showToast("Umbrales aplicados y sincronizados con ESP32.");
+      if (data) showToast("Umbrales aplicados manualmente y sincronizados con ESP32.");
     }
 
     async function saveCsv() {
@@ -720,17 +796,12 @@
       }
 
       const data = await apiPost("/api/save_csv", {
-        session_name,
-        export_mode,
-        use_time_range,
-        start_time,
-        end_time,
+        session_name, export_mode, use_time_range, start_time, end_time,
       });
       if (data && data.files) {
         const names = data.files.map(f => f.filename).join(", ");
         showToast(`Guardado (${data.range_start} - ${data.range_end}): ${names}`);
         loadSessions();
-        // Descargar automaticamente los archivos generados desde el navegador
         data.files.forEach((file, idx) => {
           setTimeout(() => {
             const a = document.createElement("a");
@@ -763,9 +834,7 @@
             <a href="/api/download/${encodeURIComponent(s.filename)}" download>⬇ Descargar</a>
           </div>
         `).join("");
-      } catch (e) {
-        console.error(e);
-      }
+      } catch (e) { console.error(e); }
     }
 
     function setBadge(id, cls, text) {
@@ -814,13 +883,9 @@
       ctx.lineWidth = 1;
       ctx.font = "11px monospace";
       ctx.fillStyle = "#64748b";
-      const ticks = [-maxVal, -maxVal / 2, 0, maxVal / 2, maxVal];
-      for (const v of ticks) {
+      for (const v of [-maxVal, -maxVal / 2, 0, maxVal / 2, maxVal]) {
         const py = yToPx(v);
-        ctx.beginPath();
-        ctx.moveTo(padL, py);
-        ctx.lineTo(w - padR, py);
-        ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(padL, py); ctx.lineTo(w - padR, py); ctx.stroke();
         ctx.fillText(v.toFixed(1), 6, py + 4);
       }
 
@@ -828,18 +893,12 @@
       ctx.setLineDash([5, 5]);
       for (const sgn of [1, -1]) {
         if (thAlerta <= maxVal) {
-          ctx.strokeStyle = "rgba(245,158,11,0.55)";
-          ctx.beginPath();
-          ctx.moveTo(padL, yToPx(sgn * thAlerta));
-          ctx.lineTo(w - padR, yToPx(sgn * thAlerta));
-          ctx.stroke();
+          ctx.strokeStyle = "rgba(34,197,94,0.6)";
+          ctx.beginPath(); ctx.moveTo(padL, yToPx(sgn * thAlerta)); ctx.lineTo(w - padR, yToPx(sgn * thAlerta)); ctx.stroke();
         }
         if (thPeligro <= maxVal) {
-          ctx.strokeStyle = "rgba(239,68,68,0.65)";
-          ctx.beginPath();
-          ctx.moveTo(padL, yToPx(sgn * thPeligro));
-          ctx.lineTo(w - padR, yToPx(sgn * thPeligro));
-          ctx.stroke();
+          ctx.strokeStyle = "rgba(239,68,68,0.68)";
+          ctx.beginPath(); ctx.moveTo(padL, yToPx(sgn * thPeligro)); ctx.lineTo(w - padR, yToPx(sgn * thPeligro)); ctx.stroke();
         }
       }
       ctx.restore();
@@ -852,8 +911,7 @@
         for (let i = 0; i < arr.length; i++) {
           const px = padL + (i / (arr.length - 1)) * plotW;
           const py = yToPx(arr[i]);
-          if (i === 0) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
+          if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
         }
         ctx.stroke();
       };
@@ -903,21 +961,14 @@
       ctx.fillStyle = "#64748b";
       for (let i = 0; i <= 4; i++) {
         const py = padT + (i / 4) * plotH;
-        ctx.beginPath();
-        ctx.moveTo(padL, py);
-        ctx.lineTo(w - padR, py);
-        ctx.stroke();
-        const val = maxMag * (1 - i / 4);
-        ctx.fillText(val.toFixed(1), 6, py + 4);
+        ctx.beginPath(); ctx.moveTo(padL, py); ctx.lineTo(w - padR, py); ctx.stroke();
+        ctx.fillText((maxMag * (1 - i / 4)).toFixed(1), 6, py + 4);
       }
 
       const stepHz = maxFreq > 150 ? 50 : 25;
       for (let f = 0; f <= maxFreq; f += stepHz) {
         const px = padL + (f / maxFreq) * plotW;
-        ctx.beginPath();
-        ctx.moveTo(px, padT);
-        ctx.lineTo(px, padT + plotH);
-        ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(px, padT); ctx.lineTo(px, padT + plotH); ctx.stroke();
         ctx.fillText(`${f}Hz`, px - 12, h - 7);
       }
 
@@ -928,8 +979,7 @@
         for (let i = 1; i < freqs.length; i++) {
           const px = padL + (freqs[i] / maxFreq) * plotW;
           const py = padT + plotH - ((mags[i] || 0) / maxMag) * plotH;
-          if (i === 1) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
+          if (i === 1) ctx.moveTo(px, py); else ctx.lineTo(px, py);
         }
         ctx.stroke();
       };
@@ -943,7 +993,8 @@
     function updateUI(s) {
       latestState = s;
 
-      if (s.mode === "real") setBadge("badgeConn", "ok", `ESP32 (${s.port})`);
+      if (s.mode === "wifi") setBadge("badgeConn", "ok", `ESP32 Wi-Fi (${s.port})`);
+      else if (s.mode === "real") setBadge("badgeConn", "ok", `ESP32 USB (${s.port})`);
       else if (s.mode === "sim") setBadge("badgeConn", "info", "Modo Simulación");
       else setBadge("badgeConn", "", "Desconectado");
 
@@ -964,12 +1015,43 @@
       else setBadge("badgePeak", "", "Picos: --");
 
       const connected = s.mode !== "disconnected";
-      document.getElementById("btnDisconnect").disabled = !connected;
+      document.getElementById("btnDisconnectWifi").disabled = !connected;
+      document.getElementById("btnDisconnectUsb").disabled = !connected;
       document.getElementById("btnLedTest").disabled = !connected;
       document.getElementById("btnStart").disabled = !connected || s.capturing;
       document.getElementById("btnStop").disabled = !s.capturing;
       document.getElementById("btnSaveCsv").disabled = s.session_samples < 5;
+      document.getElementById("btnAutoProfile").disabled = !connected || s.profiling;
+      document.getElementById("btnProfileCurrent").disabled = s.session_samples < 128 || s.profiling;
       document.getElementById("simBar").classList.toggle("visible", s.mode === "sim");
+
+      // Progreso y resultado de perfilado armonico
+      const pWrap = document.getElementById("profileProgressWrap");
+      pWrap.classList.toggle("visible", !!s.profiling);
+      document.getElementById("profileProgressBar").style.width = `${s.profiling_progress || 0}%`;
+
+      // Sincronizar inputs de umbrales cuando cambian en el servidor (ej. por auto-perfilado)
+      const thKey = `${s.thresholds.reposo}|${s.thresholds.alerta}|${s.thresholds.peligro}`;
+      if (thKey !== lastSyncedThresholds) {
+        lastSyncedThresholds = thKey;
+        document.getElementById("thReposo").value = s.thresholds.reposo;
+        document.getElementById("thAlerta").value = s.thresholds.alerta;
+        document.getElementById("thPeligro").value = s.thresholds.peligro;
+      }
+
+      if (s.motor_profile && s.motor_profile.timestamp !== lastProfileStamp) {
+        lastProfileStamp = s.motor_profile.timestamp;
+        const p = s.motor_profile;
+        document.getElementById("profileSummary").innerHTML =
+          `<span style="color:#86efac;"><b>Perfilado (${p.timestamp}):</b></span> ` +
+          `<b>f1 = ${p.frecuencia_fundamental_hz} Hz</b> (~${p.rpm_4polos_est}/${p.rpm_2polos_est} RPM) · ` +
+          `THD: <b>${p.thd_pct}%</b> · CF: <b>${p.factor_cresta}</b> · RMS: <b>${p.rms_3d_ms2} m/s²</b><br>` +
+          `<span style="color:#cbd5e1;">Diagnóstico: ${p.estado_armonico}</span>`;
+        const chips = (p.armonicos || []).map(h =>
+          `<span class="chip">${h.orden}×f1 (${h.frecuencia_hz}Hz): ${h.amplitud_ms2} m/s²</span>`
+        ).join("");
+        document.getElementById("harmonicChips").innerHTML = chips;
+      }
 
       // Rango horario capturado
       const rangeLbl = document.getElementById("capturedRangeLabel");
@@ -984,8 +1066,7 @@
       }
 
       // Alertas
-      const alertsArea = document.getElementById("alertsArea");
-      alertsArea.innerHTML = (s.alerts || []).map(a => `
+      document.getElementById("alertsArea").innerHTML = (s.alerts || []).map(a => `
         <div class="alert-box ${a.level}">
           <strong>${a.title}</strong>
           <span>${a.detail}</span>
@@ -1004,8 +1085,7 @@
         document.getElementById("lastSavedLabel").textContent = `Último guardado: ${s.last_saved_files.join(" + ")}`;
       }
 
-      const tbody = document.getElementById("metricsBody");
-      tbody.innerHTML = (s.metrics || []).map(r => `
+      document.getElementById("metricsBody").innerHTML = (s.metrics || []).map(r => `
         <tr>
           <td>${r.Eje}</td>
           <td>${Number(r.Tiempo_Reposo_s).toFixed(3)}</td>
@@ -1018,8 +1098,7 @@
         </tr>
       `).join("");
 
-      const evEl = document.getElementById("eventLog");
-      evEl.innerHTML = (s.events || []).slice().reverse().map(ev => `
+      document.getElementById("eventLog").innerHTML = (s.events || []).slice().reverse().map(ev => `
         <div class="event-line ${ev.level}">
           <span class="t">[${ev.time}]</span>${ev.msg}
         </div>
@@ -1032,10 +1111,7 @@
     async function pollLoop() {
       try {
         const res = await fetch("/api/state");
-        if (res.ok) {
-          const s = await res.json();
-          updateUI(s);
-        }
+        if (res.ok) updateUI(await res.json());
       } catch (e) {
         setBadge("badgeConn", "danger", "Servidor detenido");
       }

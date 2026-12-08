@@ -2,18 +2,23 @@
  * Monitor de Vibraciones y Aceleracion para Motor AC (ESP32 + MPU6050 + LED RGB)
  * ==============================================================================
  * Caracteristicas:
- *  - Lectura directa por registros I2C del MPU6050 (no requiere librerias externas).
- *  - Eliminacion AUTOMATICA de la gravedad:
- *      Estima continuamente el vector de gravedad mediante filtro pasa-bajas
- *      exponencial (~1.0 Hz) inicializado en la primera muestra, y lo resta en
- *      tiempo real. Funciona en cualquier angulo de montaje sin calibracion manual.
- *  - Deteccion de MPU desconectado / fallo I2C y recuperacion automatica del bus
- *    (9 pulsos en SCL + reinicializacion).
- *  - Indicador visual con LED RGB para estados de seguridad, reposo y errores.
- *  - Control remoto desde el Dashboard PC via puerto Serial (460800 baudios).
+ *  - Conectividad DUAL: funciona por Wi-Fi (TCP puerto 3333 + autodescubrimiento
+ *    UDP puerto 4210) Y simultaneamente por USB Serial (460800 baudios).
+ *  - Modo Wi-Fi flexible: se conecta a tu router Wi-Fi y, si no encuentra la red
+ *    en 10 s (o si activas WIFI_MODO_AP = true), crea su propia red "MonitorMotorAC"
+ *    en 192.168.4.1 para trabajar sin router ni PC pegada.
+ *  - Lectura directa por registros I2C del MPU6050 a 500 Hz (rango +/-8g).
+ *  - Autodeteccion de pines SDA/SCL (22/21 o 21/22) y direcciones 0x68/0x69.
+ *  - Eliminacion AUTOMATICA de la gravedad (seguidor DC ~1.0 Hz).
+ *  - Deteccion de MPU desconectado y recuperacion automatica del bus I2C.
+ *  - LED RGB sincronizado:
+ *      * Prueba R -> G -> B al encender o al conectar el Dashboard.
+ *      * Azul:  Todo bien (en espera con MPU OK o vibracion segura).
+ *      * Verde: Alerta (picos elevados).
+ *      * Rojo:  MPU desconectado, motor apagado en captura o pico muy alto.
  *
  * Conexiones configuradas (ESP32 30 pines):
- *  - MPU6050 VCC -> 3V3 (con capacitor 100 nF a GND)
+ *  - MPU6050 VCC -> 3V3 (o VIN 5V) con capacitor 100 nF a GND
  *  - MPU6050 GND -> GND (y AD0 -> GND)
  *  - MPU6050 SDA -> Resistencia 150 Ohm -> D22 (GPIO 22)
  *  - MPU6050 SCL -> Resistencia 150 Ohm -> D21 (GPIO 21)
@@ -23,7 +28,24 @@
  */
 
 #include <Wire.h>
+#include <WiFi.h>
+#include <WiFiUdp.h>
 #include <math.h>
+
+// ===================== CONFIGURACION WI-FI ========================
+// Pon el nombre y contrasena de tu Wi-Fi (red 2.4 GHz; ESP32 no soporta 5 GHz).
+// Si no se conecta en 10 segundos, creara automaticamente su propia red Wi-Fi:
+//   SSID: MonitorMotorAC  |  Pass: 12345678  |  IP: 192.168.4.1
+#define WIFI_SSID         "TU_RED_WIFI"
+#define WIFI_PASSWORD     "TU_CONTRASENA"
+
+// Cambia a true si prefieres usar SIEMPRE la red propia del ESP32 sin router
+#define WIFI_MODO_AP      false
+#define AP_SSID           "MonitorMotorAC"
+#define AP_PASSWORD       "12345678"
+
+#define TCP_PORT          3333
+#define UDP_BEACON_PORT   4210
 
 // ===================== CONFIGURACION DE PINES =====================
 #define SDA_PIN           22
@@ -38,26 +60,19 @@
 #define LED_ANODO_COMUN   false
 
 // ===================== CONFIGURACION I2C Y SENSOR =================
-// Se detecta automaticamente 0x68 (AD0=GND) o 0x69 (AD0=VCC),
-// y tambien prueba ambos ordenes de pines (22/21 y 21/22) por si SDA/SCL quedaron invertidos.
 int activeSdaPin = SDA_PIN;
 int activeSclPin = SCL_PIN;
 uint8_t mpuAddr = 0x68;
-// 100 kHz es mucho mas estable con cable blindado de 40 cm + resistencias 150 Ohm
 #define I2C_FREQ          100000
 
 // Frecuencia de muestreo: 500 Hz (periodo = 2000 us, Nyquist = 250 Hz)
-// Permite capturar armonicos de motores 50/60 Hz (60, 120, 180, 240 Hz)
 #define SAMPLE_RATE_HZ    500
 #define SAMPLE_PERIOD_US  (1000000UL / SAMPLE_RATE_HZ)
 
-// Escala +/-8g (4096 LSB/g): evita saturacion con vibraciones fuertes
-// 1 g = 9.80665 m/s^2
+// Escala +/-8g (4096 LSB/g): 1 g = 9.80665 m/s^2
 static const float ACCEL_SCALE_MS2 = 9.80665f / 4096.0f;
 
 // Eliminacion automatica de gravedad (seguidor DC con corte fc ~= 1.0 Hz a 500 Hz)
-// beta = 1 - exp(-2 * pi * fc / fs) ~= 0.01249
-// Elimina el 100% de la gravedad (0 Hz) y conserva >99.98% de vibraciones >= 50 Hz
 static const float GRAV_BETA = 0.01249f;
 
 // ===================== REGISTROS MPU6050 ==========================
@@ -68,20 +83,31 @@ static const float GRAV_BETA = 0.01249f;
 #define REG_PWR_MGMT_1    0x6B
 #define REG_WHO_AM_I      0x75
 
+// ===================== WI-FI / TCP / UDP ==========================
+WiFiServer tcpServer(TCP_PORT);
+WiFiClient tcpClient;
+WiFiUDP udpBeacon;
+bool wifiApActive = false;
+String wifiIpStr = "0.0.0.0";
+
+// Agrupacion de muestras para envio fluido a 500 Hz por Wi-Fi (10 muestras = 20 ms)
+String wifiTxBatch = "";
+int wifiBatchCount = 0;
+String serialCmdBuffer = "";
+String tcpCmdBuffer = "";
+
 // ===================== VARIABLES DE ESTADO ========================
 bool mpuOk = false;
 bool streaming = false;
 bool gravInitialized = false;
 
-// Estimador automatico del vector de gravedad (en m/s^2)
 float gravEstX = 0.0f, gravEstY = 0.0f, gravEstZ = 0.0f;
 
-// Umbrales sincronizables desde el dashboard (en m/s^2)
+// Umbrales sincronizables (manual o auto-calibrados por armonicos) en m/s^2
 float umbralReposo  = 0.35f;
 float umbralAlerta  = 5.0f;
 float umbralPeligro = 12.0f;
 
-// Deteccion de fallos / sensor congelado
 int consecI2CErrors = 0;
 int16_t lastRawAx = 0, lastRawAy = 0, lastRawAz = 0;
 int frozenCount = 0;
@@ -90,12 +116,27 @@ unsigned long lastSampleUs = 0;
 unsigned long lastReconnectMs = 0;
 unsigned long lastHealthCheckMs = 0;
 unsigned long lastLedUpdateMs = 0;
+unsigned long lastBeaconMs = 0;
 unsigned long streamStartMs = 0;
 
-// Nivel pico reciente y control de movimiento para el LED RGB
 float recentMaxPeak = 0.0f;
 unsigned long lastMotionMs = 0;
-String serialCmdBuffer = "";
+
+// ===================== ENVIO DUAL (SERIAL + WI-FI) ================
+void sendLine(const String &line) {
+  Serial.println(line);
+  if (tcpClient && tcpClient.connected()) {
+    tcpClient.println(line);
+  }
+}
+
+void flushWifiBatch() {
+  if (wifiBatchCount > 0 && tcpClient && tcpClient.connected()) {
+    tcpClient.print(wifiTxBatch);
+  }
+  wifiTxBatch = "";
+  wifiBatchCount = 0;
+}
 
 // ===================== CONTROL LED RGB ============================
 void setRGB(bool r, bool g, bool b) {
@@ -110,8 +151,6 @@ void setRGB(bool r, bool g, bool b) {
   }
 }
 
-// Secuencia rapida de prueba al encender o al conectar el Dashboard:
-// Rojo -> Verde -> Azul (300 ms cada color)
 void runLedSelfTest() {
   setRGB(true, false, false);   // Rojo
   delay(300);
@@ -119,7 +158,7 @@ void runLedSelfTest() {
   delay(300);
   setRGB(false, false, true);   // Azul
   delay(300);
-  setRGB(false, false, false);  // Pausa breve
+  setRGB(false, false, false);
   delay(100);
 }
 
@@ -144,22 +183,87 @@ void updateStatusLED() {
   bool motorApagado = (now - lastMotionMs) >= 1200;
 
   if (recentMaxPeak >= umbralPeligro || motorApagado) {
-    // ROJO: Pico muy alto o motor apagado sin vibracion
-    setRGB(true, false, false);
+    setRGB(true, false, false);   // ROJO: Pico muy alto o motor apagado
   } else if (recentMaxPeak >= umbralAlerta) {
-    // VERDE: Alerta (picos elevados)
-    setRGB(false, true, false);
+    setRGB(false, true, false);   // VERDE: Alerta (picos elevados)
   } else {
-    // AZUL: Todo bien (vibracion normal segura)
-    setRGB(false, false, true);
+    setRGB(false, false, true);   // AZUL: Todo bien (vibracion segura)
   }
 
-  // Decaimiento suave del pico para el LED
   recentMaxPeak *= 0.85f;
 }
 
+// ===================== WI-FI SETUP Y SERVICIO =====================
+void initWiFi() {
+  WiFi.setSleep(false); // Desactivar ahorro de energia Wi-Fi para baja latencia a 500 Hz
+
+  bool useApOnly = WIFI_MODO_AP || String(WIFI_SSID) == "TU_RED_WIFI";
+  if (!useApOnly) {
+    WiFi.mode(WIFI_STA);
+    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    Serial.print("INFO,WIFI_CONECTANDO,");
+    Serial.println(WIFI_SSID);
+
+    unsigned long t0 = millis();
+    while (WiFi.status() != WL_CONNECTED && (millis() - t0) < 10000) {
+      delay(250);
+    }
+
+    if (WiFi.status() == WL_CONNECTED) {
+      wifiApActive = false;
+      wifiIpStr = WiFi.localIP().toString();
+      Serial.print("INFO,WIFI_IP,");
+      Serial.println(wifiIpStr);
+    } else {
+      useApOnly = true;
+    }
+  }
+
+  if (useApOnly) {
+    WiFi.mode(WIFI_AP);
+    WiFi.softAP(AP_SSID, AP_PASSWORD);
+    wifiApActive = true;
+    wifiIpStr = WiFi.softAPIP().toString();
+    Serial.print("INFO,WIFI_AP,");
+    Serial.print(AP_SSID);
+    Serial.print(",");
+    Serial.println(wifiIpStr);
+  }
+
+  tcpServer.begin();
+  tcpServer.setNoDelay(true);
+  udpBeacon.begin(UDP_BEACON_PORT);
+}
+
+void serviceWiFi() {
+  // Aceptar nueva conexion TCP del Dashboard (reemplaza si habia una anterior)
+  if (tcpServer.hasClient()) {
+    WiFiClient incoming = tcpServer.available();
+    if (incoming) {
+      if (tcpClient && tcpClient.connected()) {
+        tcpClient.stop();
+      }
+      tcpClient = incoming;
+      tcpClient.setNoDelay(true);
+      wifiTxBatch = "";
+      wifiBatchCount = 0;
+      Serial.println("INFO,WIFI_CLIENTE_CONECTADO");
+    }
+  }
+
+  // Enviar beacon UDP cada 2 s para autodescubrimiento desde el Dashboard
+  unsigned long now = millis();
+  if (now - lastBeaconMs >= 2000) {
+    lastBeaconMs = now;
+    IPAddress bcast = wifiApActive ? IPAddress(192, 168, 4, 255) : IPAddress(255, 255, 255, 255);
+    String msg = "MOTOR_ESP32," + wifiIpStr + "," + String(TCP_PORT) + "," + (mpuOk ? "1" : "0");
+    udpBeacon.beginPacket(bcast, UDP_BEACON_PORT);
+    udpBeacon.print(msg);
+    udpBeacon.endPacket();
+  }
+}
+
 // ===================== RECUPERACION BUS I2C =======================
-// Si un pico del motor AC deja SDA atascada en LOW, envia 9 pulsos en SCL
 void recoverI2CBusOnPins(int sda, int scl) {
   Wire.end();
   pinMode(sda, INPUT_PULLUP);
@@ -172,7 +276,6 @@ void recoverI2CBusOnPins(int sda, int scl) {
     delayMicroseconds(10);
   }
 
-  // Generar condicion STOP manual
   pinMode(sda, OUTPUT);
   digitalWrite(sda, LOW);
   delayMicroseconds(10);
@@ -227,7 +330,6 @@ bool readAccelRaw(int16_t &ax, int16_t &ay, int16_t &az) {
 bool probeAddress(uint8_t addr, uint8_t &whoAmI) {
   mpuAddr = addr;
   if (!readReg(REG_WHO_AM_I, whoAmI)) return false;
-  // Acepta MPU6050 original (0x68) y clones compatibles (mientras no sea 0x00 ni 0xFF)
   return (whoAmI != 0x00 && whoAmI != 0xFF);
 }
 
@@ -259,15 +361,12 @@ String scanI2CAddresses() {
 bool initMPU6050() {
   uint8_t whoAmI = 0;
 
-  // 1) Probar primero el orden configurado (SDA=22, SCL=21)
   bool found = tryInitOnPins(SDA_PIN, SCL_PIN, whoAmI);
-  // 2) Si no responde, probar orden invertido (SDA=21, SCL=22) automaticamente
   if (!found) {
     found = tryInitOnPins(SCL_PIN, SDA_PIN, whoAmI);
   }
 
   if (!found) {
-    // Volver al par principal y reportar diagnostico completo con escaneo I2C
     activeSdaPin = SDA_PIN;
     activeSclPin = SCL_PIN;
     Wire.end();
@@ -277,47 +376,28 @@ bool initMPU6050() {
     String scanRes = scanI2CAddresses();
     int sdaLevel = digitalRead(SDA_PIN);
     int sclLevel = digitalRead(SCL_PIN);
-    Serial.print("DIAG,SIN_RESPUESTA,D22=");
-    Serial.print(sdaLevel);
-    Serial.print(",D21=");
-    Serial.print(sclLevel);
-    Serial.print(",SCAN=");
-    Serial.println(scanRes);
+    sendLine("DIAG,SIN_RESPUESTA,D22=" + String(sdaLevel) + ",D21=" + String(sclLevel) + ",SCAN=" + scanRes);
     return false;
   }
 
-  // Despertar sensor y usar reloj PLL del giroscopio X
   if (!writeReg(REG_PWR_MGMT_1, 0x01)) return false;
   delay(20);
-
-  // DLPF_CFG = 0 -> Ancho de banda acelerometro 260 Hz (tasa interna 1 kHz)
   if (!writeReg(REG_CONFIG, 0x00)) return false;
-
-  // SMPLRT_DIV = 0 -> Maxima velocidad de actualizacion
   if (!writeReg(REG_SMPLRT_DIV, 0x00)) return false;
-
-  // ACCEL_CONFIG = 0x10 -> Rango +/-8g (AFS_SEL = 2)
   if (!writeReg(REG_ACCEL_CONFIG, 0x10)) return false;
 
   consecI2CErrors = 0;
   frozenCount = 0;
   gravInitialized = false;
 
-  Serial.print("DIAG,MPU_OK,SDA=D");
-  Serial.print(activeSdaPin);
-  Serial.print(",SCL=D");
-  Serial.print(activeSclPin);
-  Serial.print(",ADDR=0x");
-  Serial.print(mpuAddr, HEX);
-  Serial.print(",WHO=0x");
-  Serial.println(whoAmI, HEX);
+  sendLine("DIAG,MPU_OK,SDA=D" + String(activeSdaPin) + ",SCL=D" + String(activeSclPin) +
+           ",ADDR=0x" + String(mpuAddr, HEX) + ",WHO=0x" + String(whoAmI, HEX));
   return true;
 }
 
-// Inicializacion rapida y automatica del vector de gravedad (sin intervencion manual)
 void autoInitGravity() {
   if (!mpuOk) return;
-  const int N = 100; // ~150 ms
+  const int N = 100;
   double sx = 0.0, sy = 0.0, sz = 0.0;
   int valid = 0;
   for (int i = 0; i < N; i++) {
@@ -338,48 +418,45 @@ void autoInitGravity() {
   }
 }
 
-// ===================== PROCESAR COMANDOS SERIAL ===================
+// ===================== PROCESAR COMANDOS ==========================
 void handleCommand(String cmd) {
   cmd.trim();
   if (cmd.length() == 0) return;
 
   if (cmd == "START") {
     if (!mpuOk) {
-      recoverI2CBus();
       mpuOk = initMPU6050();
     }
     if (mpuOk) {
-      // Auto-inicializar estimador de gravedad al iniciar captura
       autoInitGravity();
       streaming = true;
       streamStartMs = millis();
       lastMotionMs = streamStartMs;
       recentMaxPeak = 0.0f;
+      wifiTxBatch = "";
+      wifiBatchCount = 0;
       lastSampleUs = micros();
-      Serial.println("OK,MPU_CONECTADO");
-      Serial.println("INFO,INICIADO");
+      sendLine("OK,MPU_CONECTADO");
+      sendLine("INFO,INICIADO");
     } else {
       streaming = false;
-      Serial.println("ERR,MPU_DESCONECTADO");
+      sendLine("ERR,MPU_DESCONECTADO");
     }
   } else if (cmd == "STOP") {
+    flushWifiBatch();
     streaming = false;
-    Serial.println("INFO,DETENIDO");
+    sendLine("INFO,DETENIDO");
   } else if (cmd == "LEDTEST") {
     runLedSelfTest();
-    Serial.println("INFO,LEDTEST_OK");
+    sendLine("INFO,LEDTEST_OK");
   } else if (cmd == "PING") {
     uint8_t who = 0;
     if (!readReg(REG_WHO_AM_I, who)) {
       mpuOk = false;
       streaming = false;
     }
-    Serial.print("PONG,");
-    Serial.print(mpuOk ? 1 : 0);
-    Serial.print(",");
-    Serial.println(streaming ? 1 : 0);
+    sendLine("PONG," + String(mpuOk ? 1 : 0) + "," + String(streaming ? 1 : 0) + "," + wifiIpStr);
   } else if (cmd.startsWith("TH,")) {
-    // Formato: TH,<alerta>,<peligro>,<reposo>
     int p1 = cmd.indexOf(',');
     int p2 = cmd.indexOf(',', p1 + 1);
     int p3 = cmd.indexOf(',', p2 + 1);
@@ -387,21 +464,21 @@ void handleCommand(String cmd) {
       umbralAlerta  = cmd.substring(p1 + 1, p2).toFloat();
       umbralPeligro = cmd.substring(p2 + 1, p3).toFloat();
       umbralReposo  = cmd.substring(p3 + 1).toFloat();
-      Serial.println("INFO,UMBRALES_ACTUALIZADOS");
+      sendLine("INFO,UMBRALES_ACTUALIZADOS");
     }
   }
 }
 
-void readSerialCommands() {
-  while (Serial.available() > 0) {
-    char c = (char)Serial.read();
+void readCommandsFromStream(Stream &st, String &buf) {
+  while (st.available() > 0) {
+    char c = (char)st.read();
     if (c == '\n' || c == '\r') {
-      if (serialCmdBuffer.length() > 0) {
-        handleCommand(serialCmdBuffer);
-        serialCmdBuffer = "";
+      if (buf.length() > 0) {
+        handleCommand(buf);
+        buf = "";
       }
-    } else if (serialCmdBuffer.length() < 64) {
-      serialCmdBuffer += c;
+    } else if (buf.length() < 64) {
+      buf += c;
     }
   }
 }
@@ -412,28 +489,32 @@ void setup() {
   pinMode(LED_R_PIN, OUTPUT);
   pinMode(LED_G_PIN, OUTPUT);
   pinMode(LED_B_PIN, OUTPUT);
-  // Prueba visual al encender: Rojo -> Verde -> Azul
+
   runLedSelfTest();
+  initWiFi();
 
   Wire.begin(SDA_PIN, SCL_PIN);
   Wire.setClock(I2C_FREQ);
   Wire.setTimeOut(20);
-
   delay(150);
 
   mpuOk = initMPU6050();
   if (mpuOk) {
     autoInitGravity();
-    Serial.println("OK,MPU_CONECTADO");
+    sendLine("OK,MPU_CONECTADO");
   } else {
-    Serial.println("ERR,MPU_DESCONECTADO");
+    sendLine("ERR,MPU_DESCONECTADO");
   }
 
   lastSampleUs = micros();
 }
 
 void loop() {
-  readSerialCommands();
+  serviceWiFi();
+  readCommandsFromStream(Serial, serialCmdBuffer);
+  if (tcpClient && tcpClient.connected()) {
+    readCommandsFromStream(tcpClient, tcpCmdBuffer);
+  }
   updateStatusLED();
 
   unsigned long nowMs = millis();
@@ -442,14 +523,13 @@ void loop() {
   if (!mpuOk) {
     if (nowMs - lastReconnectMs >= 1000) {
       lastReconnectMs = nowMs;
-      recoverI2CBus();
       if (initMPU6050()) {
         mpuOk = true;
         autoInitGravity();
-        Serial.println("OK,MPU_CONECTADO");
+        sendLine("OK,MPU_CONECTADO");
         lastSampleUs = micros();
       } else {
-        Serial.println("ERR,MPU_DESCONECTADO");
+        sendLine("ERR,MPU_DESCONECTADO");
       }
     }
     return;
@@ -462,7 +542,7 @@ void loop() {
       uint8_t who = 0;
       if (!readReg(REG_WHO_AM_I, who)) {
         mpuOk = false;
-        Serial.println("ERR,MPU_DESCONECTADO");
+        sendLine("ERR,MPU_DESCONECTADO");
       }
     }
     return;
@@ -485,13 +565,14 @@ void loop() {
     if (consecI2CErrors >= 5) {
       mpuOk = false;
       streaming = false;
-      Serial.println("ERR,MPU_DESCONECTADO");
+      flushWifiBatch();
+      sendLine("ERR,MPU_DESCONECTADO");
     }
     return;
   }
   consecI2CErrors = 0;
 
-  // Detectar si el sensor quedo congelado o en ceros exactos (MPU desconectado)
+  // Detectar si el sensor quedo congelado o en ceros exactos
   if ((rawAx == 0 && rawAy == 0 && rawAz == 0) ||
       (rawAx == lastRawAx && rawAy == lastRawAy && rawAz == lastRawAz)) {
     frozenCount++;
@@ -500,7 +581,8 @@ void loop() {
       if (!readReg(REG_WHO_AM_I, who) || (rawAx == 0 && rawAy == 0 && rawAz == 0)) {
         mpuOk = false;
         streaming = false;
-        Serial.println("ERR,MPU_DESCONECTADO");
+        flushWifiBatch();
+        sendLine("ERR,MPU_DESCONECTADO");
         return;
       }
       frozenCount = 0;
@@ -512,12 +594,10 @@ void loop() {
     lastRawAz = rawAz;
   }
 
-  // Convertir a m/s^2
   float axMs2 = rawAx * ACCEL_SCALE_MS2;
   float ayMs2 = rawAy * ACCEL_SCALE_MS2;
   float azMs2 = rawAz * ACCEL_SCALE_MS2;
 
-  // Estimacion y resta AUTOMATICA de la gravedad (sin boton manual)
   if (!gravInitialized) {
     gravEstX = axMs2;
     gravEstY = ayMs2;
@@ -533,7 +613,6 @@ void loop() {
   float vibY = ayMs2 - gravEstY;
   float vibZ = azMs2 - gravEstZ;
 
-  // Actualizar pico reciente y deteccion de motor encendido para el LED RGB
   float maxAxis = fmaxf(fabsf(vibX), fmaxf(fabsf(vibY), fabsf(vibZ)));
   if (maxAxis > recentMaxPeak) {
     recentMaxPeak = maxAxis;
@@ -542,14 +621,20 @@ void loop() {
     lastMotionMs = nowMs;
   }
 
-  // Enviar paquete compacto: D,<tiempo_ms>,<ax>,<ay>,<az>
+  // Formatear linea de muestra: D,<tiempo_ms>,<ax>,<ay>,<az>
   unsigned long elapsedMs = nowMs - streamStartMs;
-  Serial.print("D,");
-  Serial.print(elapsedMs);
-  Serial.print(",");
-  Serial.print(vibX, 3);
-  Serial.print(",");
-  Serial.print(vibY, 3);
-  Serial.print(",");
-  Serial.println(vibZ, 3);
+  char lineBuf[56];
+  snprintf(lineBuf, sizeof(lineBuf), "D,%lu,%.3f,%.3f,%.3f\n", elapsedMs, vibX, vibY, vibZ);
+
+  // Enviar por USB Serial
+  Serial.print(lineBuf);
+
+  // Agrupar de a 10 muestras (~20 ms) para maxima estabilidad a 500 Hz por Wi-Fi
+  if (tcpClient && tcpClient.connected()) {
+    wifiTxBatch += lineBuf;
+    wifiBatchCount++;
+    if (wifiBatchCount >= 10) {
+      flushWifiBatch();
+    }
+  }
 }

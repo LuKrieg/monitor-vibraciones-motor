@@ -4,16 +4,17 @@ Sistema embebido + dashboard web local en tiempo real para medir vibraciones, ac
 
 ## Características principales
 
-- **Firmware ESP32 sin librerías externas** ([monitor_vibraciones_mpu6050.ino](firmware_esp32/monitor_vibraciones_mpu6050/monitor_vibraciones_mpu6050.ino)):
-  - Muestreo por registros I2C a **500 Hz** (rango `±8g`).
+- **Firmware ESP32 Wi-Fi + USB sin librerías externas** ([monitor_vibraciones_mpu6050.ino](firmware_esp32/monitor_vibraciones_mpu6050/monitor_vibraciones_mpu6050.ino)):
+  - **Conectividad Wi-Fi inalámbrica** (TCP puerto `3333` + autodescubrimiento UDP puerto `4210`) sin tener la PC pegada al motor, con respaldo automático a Punto de Acceso propio (`MonitorMotorAC`, IP `192.168.4.1`) y soporte simultáneo por USB Serial.
+  - Muestreo por registros I2C a **500 Hz** (rango `±8g`) con autodetección de `SDA`/`SCL` (`22/21` o `21/22`) y direcciones `0x68`/`0x69`.
   - **Compensación automática de gravedad** (seguidor DC ~1.0 Hz) sin necesidad de calibración manual.
   - Detección de **MPU desconectado** y recuperación automática del bus I2C (9 pulsos en `SCL`).
-  - Indicador visual con **LED RGB** (seguro, precaución, peligro, reposo y error de sensor).
+  - Indicador visual con **LED RGB** (secuencia `Rojo → Verde → Azul` al conectar; Azul: todo bien, Verde: alerta, Rojo: MPU desconectado / motor apagado / pico peligroso).
 - **Dashboard en vivo y servidor local** ([server.py](server.py) + [static/index.html](static/index.html)):
-  - Gráfica en tiempo real de aceleración en ejes `X, Y, Z` (`m/s²`) con umbrales configurables.
-  - Espectro de frecuencia **FFT** en vivo para visualizar frecuencia fundamental y armónicos.
+  - **Auto-ajuste por armónicos (Señales y Sistemas):** al cambiar de motor, analiza 5 s de vibración en el dominio de la frecuencia (FFT 3D, frecuencia fundamental $f_1$, armónicos $2f_1\dots 5f_1$, $\text{THD}_v$, RMS, Factor de Cresta y piso de ruido) para calcular y sincronizar automáticamente los umbrales de Reposo, Alerta y Peligro.
+  - Gráfica en tiempo real de aceleración en ejes `X, Y, Z` (`m/s²`) y espectro de frecuencia **FFT** en vivo.
   - Alertas automáticas: **MPU desconectado**, **motor apagado / en reposo** y **picos elevados / peligrosos**.
-  - **Exportación CSV por sesión** con nombre único automático (nunca sobrescribe sesiones anteriores), **selección de rango horario específico** (ej. `15:30:00` a `15:45:00`) y opción de descargar **solo resumen**, **solo sesión completa** o **ambos archivos**.
+  - **Exportación CSV por sesión** con nombre único automático, **selección de rango horario específico** (ej. `15:30:00` a `15:45:00`) y opción de descargar **solo resumen**, **solo sesión completa** o **ambos archivos**.
   - **Modo Simulación** integrado para pruebas sin hardware conectado.
 
 ## Formato del CSV de resumen
